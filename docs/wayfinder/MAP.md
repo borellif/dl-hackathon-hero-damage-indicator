@@ -19,12 +19,12 @@ Produce a complete, implementation-ready planning package for the **Hero Damage 
 ## Notes
 
 - **Domain**: Deadlock HUD / spectator modding (`GLOSSARY.md` at repo root).
-- **Target users**: **Spectators** (both **Casters** and regular in-game viewers), and optionally active gameplay (not required to be spectator-only unless VAC/policy demands it).
-- **MVP trigger**: Any **Hero Damage** dealt by one Hero to another Hero (excluding troopers, creeps, objectives, self-damage). **Damage Source Color-Coding** (**Primary Fire Damage** vs. **Ability Damage** / specific abilities) is a conditional tier gated on API feasibility.
-- **Repository & Tracker**: Git repo under `borellif` (`dl-hackathon-hero-damage-indicator`). Local markdown Wayfinder tracker in [TRACKER.md](./TRACKER.md); final backlog in `docs/backlog/`.
-- **Local environment**: Local Deadlock Steam installation is available for manual/replay/sandbox testing.
+- **Target users**: Strictly **Spectators** (both **Casters** and regular in-game viewers in live spectate and replays).
+- **MVP trigger**: Any **Hero Damage** dealt by one Hero to another Hero (excluding troopers, creeps, objectives, self-damage).
+- **Repository & Tracker**: Public GitHub repo `borellif/dl-hackathon-hero-damage-indicator`. Local markdown Wayfinder tracker in [TRACKER.md](./TRACKER.md); final backlog in `docs/backlog/`.
+- **Local environment**: Windows + WSL; local Deadlock Steam installation at `C:\Program Files (x86)\Steam\steamapps\common\Deadlock` (`/mnt/c/Program Files (x86)/Steam/steamapps/common/Deadlock`).
 - **Standing workflow constraints**:
-  - Every downstream planning track is **gated behind** [Feasibility verdict and architectural direction](./tickets/WF-004-feasibility-verdict.md).
+  - Architecture is locked to a VAC-safe **Spectator**-only **In-Game Mod** ([ADR 0001](../adr/0001-spectator-only-in-game-mod.md)); final pure-Panorama vs. helper-bridge design is gated on the two local Windows prototype probes.
   - Final backlog Stories must support a **dual-agent workflow**: an Implementer agent builds the Story, and a **separate Verifier agent** (fresh context) tests it against the Acceptance Criteria and Test Plan.
 - **Skills to consult**: `grilling`, `domain-modeling`, `codebase-design` (for architecture & Story seams), `research` (for primary-source investigations).
 
@@ -35,20 +35,23 @@ Produce a complete, implementation-ready planning package for the **Hero Damage 
 - [Deadlock client modding surfaces and Panorama UI capabilities](./tickets/WF-001-deadlock-client-modding-surfaces.md): Unsigned `citadel/addons` VPKs mounted via `gameinfo.gi` can override top-bar Panorama XML/CSS and run compiled `.vjs_c` JS, though `.vjs_c` overrides are patch-fragile and `$.AsyncWebRequest` may require a local bridge.
 - [Deadlock hero-damage event and source data availability](./tickets/WF-002-deadlock-hero-damage-data.md): `CCitadelUserMessage_Damage` (ID 300) provides exact Hero-to-Hero damage and Bullet/Ability/Melee + `ability_id` attribution; no native GSI or client combat log exists, while live SourceTV HTTP broadcasts + Rust `haste` can decode all-12-hero damage for **Spectators**/**Casters** (driving an **External Overlay** or localhost-bridged **In-Game Mod**).
 - [VAC, sv_pure, and Deadlock modding policy implications](./tickets/WF-003-vac-and-modding-policy.md): Memory reading/DLL hooks are a hard VAC red line; out-of-process SourceTV/replay tools carry zero VAC risk, and client VPK **Spectator** HUDs are tolerated today (no guaranteed permanence; active-play telemetry advantages cross fair-play lines).
+- [Feasibility verdict and architectural direction](./tickets/WF-004-feasibility-verdict.md): Feasible as a VAC-safe, **Spectator**-only **In-Game Mod** (expected Option A: `haste` SourceTV/replay helper app + Panorama VPK top-bar mod; pure Panorama if local probe finds native bindings), MVP = any **Hero Damage** only; gated next on two local Windows prototype probes ([ADR 0001](../adr/0001-spectator-only-in-game-mod.md)).
 
 ## Not yet specified
 
-<!-- In-scope fog of war toward the destination; graduates into tickets after Feasibility Verdict -->
+<!-- In-scope fog of war toward the destination; graduates into tickets after project architecture locks -->
 
-- **Visual & UX Design for Portrait Highlights**: Highlight styling, timing/decay, overlapping damage from multiple attackers, and color palette for **Damage Source Color-Coding** (if feasible).
-- **Project Setup & Build Architecture**: Repository structure, build/packaging pipeline, module seams (`codebase-design`), and local dev loop against the Deadlock Steam install.
-- **Test Plan & Dual-Agent Verification Protocol**: Deterministic replay/sandbox scenarios, automated unit/build test harness, and the concrete handoff/verification protocol between Implementer and separate Verifier agents.
+- **Test Plan & Dual-Agent Verification Protocol**: Deterministic replay/sandbox scenarios on the local Windows Deadlock client, automated unit/build test harness, and the concrete handoff/verification protocol between Implementer and separate Verifier agents.
 - **Hackathon Sharing & Showcase Plan**: Public GitHub repo (`borellif`) structure, demo visuals (screenshots/GIFs/clips), mod description, and reviewer walkthrough.
-- **Agent-Ready JIRA Backlog (`docs/backlog/`)**: Epics, Spikes, and single-session testable Stories tailored to the chosen architecture.
+- **Agent-Ready JIRA Backlog (`docs/backlog/`)**: Epics, Spikes, and single-session testable Stories tailored to the locked architecture.
 
 ## Out of scope
 
 <!-- Consciously ruled out of this effort; never graduates -->
 
+- **Active-gameplay support**: Ruled out in [Feasibility verdict and architectural direction](./tickets/WF-004-feasibility-verdict.md); active play is Fog-of-War restricted and Hero-only top-bar cues leak hidden enemy ambushes.
+- **Damage Source Color-Coding**: Ruled out for MVP in [Feasibility verdict and architectural direction](./tickets/WF-004-feasibility-verdict.md); MVP triggers **Portrait Highlight** on any **Hero Damage** only.
+- **External Overlay (OBS Browser Source / transparent desktop window)**: Ruled out in [Feasibility verdict and architectural direction](./tickets/WF-004-feasibility-verdict.md) as too finicky across OBS setups, monitor sizes, and UI scales; we are building a true Deadlock **In-Game Mod**.
+- **Memory reading / DLL injection**: Permanently ruled out in [Feasibility verdict and architectural direction](./tickets/WF-004-feasibility-verdict.md) due to VAC / Game Ban risk.
 - **Public GameBanana / Deadlock Mod Manager release**: Deferred out of this effort; the hackathon repository will be shared publicly on GitHub under `borellif` for hackathon reviewers, not published to GameBanana yet.
 - **Full production mod implementation**: Wayfinding stops at the implementation-ready planning package and backlog (only tiny throwaway feasibility prototypes are permitted if needed to prove a hook).
