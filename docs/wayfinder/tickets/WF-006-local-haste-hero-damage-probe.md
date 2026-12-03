@@ -4,7 +4,7 @@ title: "Local replay and SourceTV haste hero-damage prototype probe"
 parent: MAP
 label: wayfinder:prototype
 status: open
-assignee: null
+assignee: borellif
 blocked_by: []
 blocks: [WF-008]
 ---
