@@ -32,6 +32,10 @@ Produce a complete, implementation-ready planning package for the **Hero Damage 
 
 <!-- Index: one line per closed ticket, linking to the ticket that holds the detail -->
 
+- [Deadlock client modding surfaces and Panorama UI capabilities](./tickets/WF-001-deadlock-client-modding-surfaces.md): Unsigned `citadel/addons` VPKs mounted via `gameinfo.gi` can override top-bar Panorama XML/CSS and run compiled `.vjs_c` JS, though `.vjs_c` overrides are patch-fragile and `$.AsyncWebRequest` may require a local bridge.
+- [Deadlock hero-damage event and source data availability](./tickets/WF-002-deadlock-hero-damage-data.md): `CCitadelUserMessage_Damage` (ID 300) provides exact Hero-to-Hero damage and Bullet/Ability/Melee + `ability_id` attribution; no native GSI or client combat log exists, while live SourceTV HTTP broadcasts + Rust `haste` can decode all-12-hero damage for **Spectators**/**Casters** (driving an **External Overlay** or localhost-bridged **In-Game Mod**).
+- [VAC, sv_pure, and Deadlock modding policy implications](./tickets/WF-003-vac-and-modding-policy.md): Memory reading/DLL hooks are a hard VAC red line; out-of-process SourceTV/replay tools carry zero VAC risk, and client VPK **Spectator** HUDs are tolerated today (no guaranteed permanence; active-play telemetry advantages cross fair-play lines).
+
 ## Not yet specified
 
 <!-- In-scope fog of war toward the destination; graduates into tickets after Feasibility Verdict -->
