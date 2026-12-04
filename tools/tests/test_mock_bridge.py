@@ -143,6 +143,28 @@ class TestMockBridge(unittest.TestCase):
         mock_bridge.apply_interactive_command(state, "set 1 4 9")
         self.assertEqual(state.get_active_slots(), [1, 4, 9])
 
+        status_reply, should_exit = mock_bridge.apply_interactive_command(state, "status")
+        self.assertFalse(should_exit)
+        self.assertIn("Active slots: [1, 4, 9]", status_reply)
+        self.assertIn("Last heartbeat: none", status_reply)
+
+        state.record_heartbeat(
+            mock_bridge.HeartbeatRecord(
+                clock="05:12",
+                slots=12,
+                heroes=("Abrams", "Haze"),
+                dead=2,
+                t="99",
+            )
+        )
+        status_after_hb, should_exit = mock_bridge.apply_interactive_command(state, "status")
+        self.assertFalse(should_exit)
+        self.assertIn("Active slots: [1, 4, 9]", status_after_hb)
+        self.assertIn("clock=05:12", status_after_hb)
+        self.assertIn("slots=12", status_after_hb)
+        self.assertIn("dead=2", status_after_hb)
+        self.assertIn("['Abrams', 'Haze']", status_after_hb)
+
         _, should_exit = mock_bridge.apply_interactive_command(state, "quit")
         self.assertTrue(should_exit)
 
@@ -157,29 +179,39 @@ class TestMockBridge(unittest.TestCase):
                 self.assertGreaterEqual(slot, 0)
                 self.assertLessEqual(slot, 11)
 
-        # Run rotate loop briefly against a tiny 2-step pattern and stop cleanly.
-        state = mock_bridge.MockBridgeState()
+        # Record every step transition across single-slot, multi-slot, empty, and wrap-around.
         stop_event = threading.Event()
-        seen: list[list[int]] = []
+        transitions: list[list[int]] = []
 
-        def _stop_soon() -> None:
-            stop_event.set()
+        class _RecordingState(mock_bridge.MockBridgeState):
+            def set_active_slots(self, slots):
+                active = super().set_active_slots(slots)
+                if self._recording:
+                    transitions.append(sorted(active))
+                    if len(transitions) >= 4:
+                        stop_event.set()
+                return active
 
-        timer = threading.Timer(0.05, _stop_soon)
-        timer.start()
-        try:
-            mock_bridge.run_rotate_loop(
-                state,
-                stop_event,
-                interval=0.01,
-                patterns=((0,), (1, 2, 3)),
-                logger=self.logger,
-            )
-            seen.append(state.get_active_slots())
-        finally:
-            timer.cancel()
+            def __init__(self) -> None:
+                self._recording = False
+                super().__init__()
+                self._recording = True
 
-        self.assertTrue(seen[0] in ([0], [1, 2, 3]))
+        state = _RecordingState()
+        mock_bridge.run_rotate_loop(
+            state,
+            stop_event,
+            interval=0.001,
+            patterns=((0,), (1, 2, 3), ()),
+            logger=self.logger,
+        )
+
+        self.assertEqual(transitions, [[0], [1, 2, 3], [], [0]])
+        combined_logs = "\n".join(self.log_handler.messages)
+        self.assertIn("rotate step=0 active_slots=[0]", combined_logs)
+        self.assertIn("rotate step=1 active_slots=[1, 2, 3]", combined_logs)
+        self.assertIn("rotate step=2 active_slots=[]", combined_logs)
+        self.assertIn("rotate step=3 active_slots=[0]", combined_logs)
 
 
 if __name__ == "__main__":

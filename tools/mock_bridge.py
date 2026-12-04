@@ -118,12 +118,12 @@ class HeartbeatRecord:
 
 
 class MockBridgeState:
-    """Thread-safe active-slot state and recorded heartbeat history."""
+    """Thread-safe active-slot state and latest recorded heartbeat."""
 
     def __init__(self, initial_slots: Iterable[int] = ()) -> None:
         self._lock = threading.Lock()
         self._active_slots: set[int] = set()
-        self._heartbeats: list[HeartbeatRecord] = []
+        self._last_heartbeat: HeartbeatRecord | None = None
         self.set_active_slots(initial_slots)
 
     def _validate_slot(self, slot: int) -> int:
@@ -174,17 +174,12 @@ class MockBridgeState:
 
     def record_heartbeat(self, record: HeartbeatRecord) -> None:
         with self._lock:
-            self._heartbeats.append(record)
+            self._last_heartbeat = record
 
     @property
     def last_heartbeat(self) -> HeartbeatRecord | None:
         with self._lock:
-            return self._heartbeats[-1] if self._heartbeats else None
-
-    @property
-    def heartbeats(self) -> list[HeartbeatRecord]:
-        with self._lock:
-            return list(self._heartbeats)
+            return self._last_heartbeat
 
 
 def parse_heartbeat_query(query: str) -> HeartbeatRecord:
@@ -212,25 +207,24 @@ class _MockBridgeRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server: MockBridgeServer
 
-    def _send_png(self) -> None:
-        body = PNG_1X1_BYTES
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "image/png")
+    def _send_bytes(self, status: HTTPStatus, content_type: str, body: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_png(self) -> None:
+        self._send_bytes(HTTPStatus.OK, "image/png", PNG_1X1_BYTES)
+
     def _send_not_found(self, message: str = "Not Found") -> None:
-        body = message.encode("utf-8")
-        self.send_response(HTTPStatus.NOT_FOUND)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(body)
+        self._send_bytes(
+            HTTPStatus.NOT_FOUND,
+            "text/plain; charset=utf-8",
+            message.encode("utf-8"),
+        )
 
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler naming
         parsed = urlsplit(self.path)

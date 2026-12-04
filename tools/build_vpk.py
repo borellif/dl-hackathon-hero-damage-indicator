@@ -15,6 +15,7 @@ Orchestrates:
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
@@ -47,19 +48,25 @@ class BuildVpkError(RuntimeError):
     """Raised when Panorama compilation, output validation, or packing fails."""
 
 
+@dataclass(frozen=True)
+class CompileConfig:
+    """Paths and options for staging and compiling Panorama sources."""
+
+    source_dir: Path
+    compiled_root: Path
+    compiler_path: Path
+    sdk_root: Path | None = None
+    game_dir: str = DEFAULT_GAME_DIR
+
+    @property
+    def resolved_sdk_root(self) -> Path:
+        """Return explicit ``sdk_root`` or derive it from ``compiler_path``."""
+        return self.sdk_root if self.sdk_root is not None else derive_sdk_root(self.compiler_path)
+
+
 def repo_root() -> Path:
     """Return the repository root directory (parent of ``tools/``)."""
     return Path(__file__).resolve().parent.parent
-
-
-def is_wsl() -> bool:
-    """Return True when running inside Windows Subsystem for Linux."""
-    if sys.platform != "linux":
-        return False
-    release = getattr(os, "uname", lambda: None)()
-    if release is not None and "microsoft" in release.release.lower():
-        return True
-    return bool(os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"))
 
 
 def normalize_host_path(raw_path: str | Path, *, linux_mount_style: bool | None = None) -> Path:
@@ -140,40 +147,37 @@ def expected_compiled_relative_path(source_rel_path: Path) -> Path:
     return source_rel_path.with_suffix(COMPILED_EXTENSION_MAP[ext])
 
 
-def compile_panorama_sources(
+def _validate_game_dir(game_dir: str) -> str:
+    """Ensure ``game_dir`` is a single safe directory name without path traversal."""
+    cleaned = game_dir.strip()
+    if (
+        not cleaned
+        or cleaned in (".", "..")
+        or Path(cleaned).name != cleaned
+        or "/" in cleaned
+        or "\\" in cleaned
+    ):
+        raise BuildVpkError(f"Invalid SDK game directory name: {game_dir!r}")
+    return cleaned
+
+
+def _format_process_output(result: subprocess.CompletedProcess[str]) -> str:
+    """Combine non-empty trimmed stdout and stderr from a subprocess result."""
+    return "\n".join(
+        part for part in ((result.stdout or "").strip(), (result.stderr or "").strip()) if part
+    )
+
+
+def _stage_panorama_sources(
     source_dir: Path,
-    compiled_root: Path,
-    compiler_path: Path,
-    *,
-    sdk_root: Path | None = None,
-    game_dir: str = DEFAULT_GAME_DIR,
-    runner=subprocess.run,
+    source_rel_paths: list[Path],
+    staged_panorama_dir: Path,
+    compiled_sdk_panorama_dir: Path,
 ) -> list[Path]:
-    """Stage ``source_dir``, run ``resourcecompiler.exe -f -r``, validate, and mirror outputs.
-
-    Returns the sorted list of mirrored compiled paths relative to ``compiled_root``
-    (each beginning with ``panorama/``).
-    """
-    source_rel_paths = discover_source_files(source_dir)
-    if not compiler_path.exists():
-        raise BuildVpkError(
-            f"resourcecompiler.exe not found at {compiler_path}. "
-            "Install Reduced_CSDK_13 or pass --compiler / HDI_RESOURCE_COMPILER."
-        )
-
-    resolved_sdk_root = sdk_root if sdk_root is not None else derive_sdk_root(compiler_path)
-    compiler_cwd = compiler_path.parent
-    if not is_non_unc_windows_path(compiler_cwd):
-        raise BuildVpkError(
-            f"Compiler working directory must be a non-UNC Windows path, got: {compiler_cwd}"
-        )
-
-    staged_panorama_dir = resolved_sdk_root / "content" / game_dir / "panorama"
-    compiled_sdk_panorama_dir = resolved_sdk_root / "game" / game_dir / "panorama"
-    if not is_non_unc_windows_path(staged_panorama_dir):
-        raise BuildVpkError(
-            f"SDK staging directory must be a non-UNC Windows path, got: {staged_panorama_dir}"
-        )
+    """Clean ``staged_panorama_dir``, copy fresh sources, and purge stale compiled outputs."""
+    if staged_panorama_dir.exists():
+        shutil.rmtree(staged_panorama_dir)
+    staged_panorama_dir.mkdir(parents=True, exist_ok=True)
 
     expected_rel_outputs: list[Path] = []
     for rel_src in source_rel_paths:
@@ -189,9 +193,51 @@ def compile_panorama_sources(
         if stale_out.exists():
             stale_out.unlink()
 
+    return expected_rel_outputs
+
+
+def compile_panorama_sources(
+    config: CompileConfig,
+    *,
+    runner=subprocess.run,
+) -> list[Path]:
+    """Stage ``config.source_dir``, run ``resourcecompiler.exe -f -r``, validate, and mirror outputs.
+
+    Returns the sorted list of mirrored compiled paths relative to ``config.compiled_root``
+    (each beginning with ``panorama/``).
+    """
+    game_dir = _validate_game_dir(config.game_dir)
+    source_rel_paths = discover_source_files(config.source_dir)
+    if not config.compiler_path.exists():
+        raise BuildVpkError(
+            f"resourcecompiler.exe not found at {config.compiler_path}. "
+            "Install Reduced_CSDK_13 or pass --compiler / HDI_RESOURCE_COMPILER."
+        )
+
+    resolved_sdk_root = config.resolved_sdk_root
+    compiler_cwd = config.compiler_path.parent
+    if not is_non_unc_windows_path(compiler_cwd):
+        raise BuildVpkError(
+            f"Compiler working directory must be a non-UNC Windows path, got: {compiler_cwd}"
+        )
+
+    staged_panorama_dir = resolved_sdk_root / "content" / game_dir / "panorama"
+    compiled_sdk_panorama_dir = resolved_sdk_root / "game" / game_dir / "panorama"
+    if not is_non_unc_windows_path(staged_panorama_dir):
+        raise BuildVpkError(
+            f"SDK staging directory must be a non-UNC Windows path, got: {staged_panorama_dir}"
+        )
+
+    expected_rel_outputs = _stage_panorama_sources(
+        config.source_dir,
+        source_rel_paths,
+        staged_panorama_dir,
+        compiled_sdk_panorama_dir,
+    )
+
     win_input_glob = f"{to_windows_path(staged_panorama_dir)}\\*"
     cmd = [
-        str(compiler_path),
+        str(config.compiler_path),
         "-f",
         "-r",
         "-i",
@@ -209,14 +255,12 @@ def compile_panorama_sources(
     )
 
     if result.returncode != 0:
-        details = "\n".join(
-            part for part in ((result.stdout or "").strip(), (result.stderr or "").strip()) if part
-        )
+        details = _format_process_output(result)
         raise BuildVpkError(
             f"resourcecompiler.exe failed with exit code {result.returncode}.\n"
             f"Command: {' '.join(cmd)}\n"
-            f"CWD: {compiler_cwd}\n"
-            f"{details}"
+            f"CWD: {compiler_cwd}"
+            + (f"\n{details}" if details else "")
         )
 
     # Verify every expected compiled resource was produced and is non-empty.
@@ -227,9 +271,7 @@ def compile_panorama_sources(
             missing_or_empty.append(str(sdk_output))
 
     if missing_or_empty:
-        details = "\n".join(
-            part for part in ((result.stdout or "").strip(), (result.stderr or "").strip()) if part
-        )
+        details = _format_process_output(result)
         raise BuildVpkError(
             "resourcecompiler.exe exited 0 but expected compiled outputs are missing or empty:\n"
             + "\n".join(f"  - {item}" for item in missing_or_empty)
@@ -237,7 +279,7 @@ def compile_panorama_sources(
         )
 
     # Mirror compiled outputs cleanly into mod/compiled/panorama/.
-    mirror_panorama_dir = compiled_root / "panorama"
+    mirror_panorama_dir = config.compiled_root / "panorama"
     if mirror_panorama_dir.exists():
         shutil.rmtree(mirror_panorama_dir)
     mirror_panorama_dir.mkdir(parents=True, exist_ok=True)
@@ -254,35 +296,24 @@ def compile_panorama_sources(
 
 
 def build_vpk(
-    *,
-    source_dir: Path,
-    compiled_root: Path,
+    config: CompileConfig,
     output_vpk: Path,
-    compiler_path: Path,
-    sdk_root: Path | None = None,
-    game_dir: str = DEFAULT_GAME_DIR,
+    *,
     pack_only: bool = False,
     runner=subprocess.run,
 ) -> list[pack_vpk.VpkEntry]:
-    """Run compilation (unless ``pack_only``) and pack ``compiled_root`` into ``output_vpk``."""
+    """Run compilation (unless ``pack_only``) and pack ``config.compiled_root`` into ``output_vpk``."""
     if not pack_only:
-        compile_panorama_sources(
-            source_dir=source_dir,
-            compiled_root=compiled_root,
-            compiler_path=compiler_path,
-            sdk_root=sdk_root,
-            game_dir=game_dir,
-            runner=runner,
-        )
+        compile_panorama_sources(config, runner=runner)
 
-    if not compiled_root.exists() or not compiled_root.is_dir():
-        raise BuildVpkError(f"Compiled directory does not exist: {compiled_root}")
+    if not config.compiled_root.exists() or not config.compiled_root.is_dir():
+        raise BuildVpkError(f"Compiled directory does not exist: {config.compiled_root}")
 
-    compiled_files = [p for p in compiled_root.rglob("*") if p.is_file()]
+    compiled_files = [p for p in config.compiled_root.rglob("*") if p.is_file()]
     if not compiled_files:
-        raise BuildVpkError(f"No compiled files found under {compiled_root} to pack.")
+        raise BuildVpkError(f"No compiled files found under {config.compiled_root} to pack.")
 
-    entries = pack_vpk.pack_directory(compiled_root, output_vpk)
+    entries = pack_vpk.pack_directory(config.compiled_root, output_vpk)
     pack_vpk.verify_vpk(output_vpk)
     return entries
 
@@ -358,16 +389,16 @@ def main(argv: list[str] | None = None) -> int:
     compiler_path = normalize_host_path(args.compiler)
     sdk_root = normalize_host_path(args.sdk_root) if args.sdk_root else None
 
+    config = CompileConfig(
+        source_dir=args.source_dir,
+        compiled_root=args.compiled_dir,
+        compiler_path=compiler_path,
+        sdk_root=sdk_root,
+        game_dir=args.game_dir,
+    )
+
     try:
-        entries = build_vpk(
-            source_dir=args.source_dir,
-            compiled_root=args.compiled_dir,
-            output_vpk=args.output,
-            compiler_path=compiler_path,
-            sdk_root=sdk_root,
-            game_dir=args.game_dir,
-            pack_only=args.pack_only,
-        )
+        entries = build_vpk(config, args.output, pack_only=args.pack_only)
         print(f"Built VPK: {args.output} ({len(entries)} entries)")
         for entry in sorted(entries, key=lambda e: e.path):
             print(f"  - {entry.path} ({entry.entry_length} bytes, crc32=0x{entry.crc:08x})")
