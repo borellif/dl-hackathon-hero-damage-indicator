@@ -1,6 +1,6 @@
 # Hackathon Sharing & Showcase Plan
 
-Canonical sharing, documentation, and showcase specification for the public GitHub repository (`https://github.com/borellif/dl-hackathon-hero-damage-indicator`). Every Showcase/README/Release Story in `docs/backlog/` references this document for its exact Acceptance Criteria.
+Canonical sharing, documentation, and showcase specification for the hackathon repository (`https://github.com/borellif/dl-hackathon-hero-damage-indicator`, **Private / Proprietary — All Rights Reserved**). Every Showcase/README/Release Story in `docs/backlog/` references this document for its exact Acceptance Criteria.
 
 ---
 
@@ -33,7 +33,7 @@ The root `README.md` must follow this exact top-to-bottom structure:
      - **Replay Mode = 100% Offline**: Watching saved `.dem` replays makes **zero** outbound internet requests of any kind.
      - **Live Spectate Mode = Read-Only Public Match Stream**: Makes only read-only HTTPS `GET` downloads of public spectate data from `api.deadlock-api.com` (to find the active match's broadcast URL) and Valve's `steamcontent.com` (the exact same Valve server Deadlock itself downloads the spectate stream from).
      - **VAC-Safe & Spectator-Only**: Zero memory reading, zero DLL injection, zero active-gameplay behavior (mod code only mounts inside the **Spectator** top bar `hud_spectate_bar.xml`).
-     - **Verifiable Builds & SmartScreen Honesty**: 100% open source (MIT); release binaries are compiled automatically by GitHub Actions (`windows-latest`) with published `SHA256SUMS.txt` checksums; explains honestly why Windows SmartScreen shows a one-time *"Windows protected your PC"* warning for unsigned indie `.exe` builds (click *More info → Run anyway*) and provides a 1-command **"Build from source yourself"** (`cargo build --release` inside `helper/`) for anyone who prefers compiling locally.
+     - **Verifiable Builds & SmartScreen Honesty**: Proprietary (**All Rights Reserved**, private repository; third-party `deadlock-api/deadlock-api` `haste` crate used under MIT); release binaries are compiled automatically by GitHub Actions (`windows-latest`) with published `SHA256SUMS.txt` checksums; explains honestly why Windows SmartScreen shows a one-time *"Windows protected your PC"* warning for unsigned indie `.exe` builds (click *More info → Run anyway*) and shows how to verify `SHA256SUMS.txt` locally.
 5. **2-Minute Hackathon Reviewer Walkthrough**
    - **Without Deadlock installed (~2 min)**:
      1. Watch `docs/screenshots/hero-teamfight.gif` and inspect the before/after + layering captures.
@@ -67,7 +67,7 @@ All showcase media lives in `docs/screenshots/` and is referenced via relative l
 
 ## 4. GitHub Release Bundle & License
 
-- **Repository License**: MIT License (`LICENSE` at repo root).
+- **Repository License & Visibility**: Proprietary — **All Rights Reserved** (`LICENSE` at repo root, `publish = false` in `helper/Cargo.toml`); private GitHub repository (`borellif/dl-hackathon-hero-damage-indicator`).
 - **Tagged Release Workflow (`.github/workflows/release.yml`)**:
   - Builds native Windows `hdi-helper-windows-x64.exe` on `windows-latest`.
   - Attaches exactly these 3 release assets to every GitHub Release tag (`v*`):

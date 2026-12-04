@@ -3,7 +3,7 @@ id: HDI-001
 title: "Rust Helper Crate Scaffold, Shared Config, MIT License & GitHub Actions CI"
 type: story
 epic: EPIC-01
-status: todo
+status: done
 verification_tier: tier-1
 branch: feat/HDI-001-workspace-scaffold-config-ci
 blocked_by: []
