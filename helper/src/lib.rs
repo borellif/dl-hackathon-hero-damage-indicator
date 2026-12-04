@@ -7,12 +7,14 @@
 //! # Crate Architecture
 //!
 //! - [`config`]: Shared configuration, `hdi.toml` parser, CLI overrides, and validation.
-//! - [`damage`]: Hero-vs-hero damage decoder and pause-accurate match clock.
+//! - [`damage`]: Hero-vs-hero damage decoder and pause-accurate match clock (`DamageDecoder`).
+//! - [`engine`]: Pure highlight state machine (`HighlightEngine`).
+//! - [`heroes`]: Multi-locale hero identity and slot resolver (`HeroResolver`).
 //! - Reserved downstream modules (planned in subsequent milestones):
 //!   - `source`: Replay file and SourceTV broadcast stream adapters.
-//!   - `engine`: Pure highlight state machine (`HighlightEngine`).
-//!   - `heroes`: Multi-locale hero identity and slot resolver.
 //!   - `bridge`: Localhost (`127.0.0.1`) HTTP bridge server for Panorama UI.
 
 pub mod config;
 pub mod damage;
+pub mod engine;
+pub mod heroes;
