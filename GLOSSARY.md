@@ -5,7 +5,7 @@ A Deadlock mod that highlights hero portraits in the top HUD bar whenever a hero
 ## Language
 
 **Hero Damage**:
-Any HP or shield damage dealt by one Hero to another Hero, excluding damage from troopers, jungle creeps, objectives, or self-damage.
+Any HP or shield damage dealt by one Hero (including Hero-owned summons/turrets and deferred Hero damage) to an opposing Hero, excluding damage from troopers, jungle creeps, objectives, teammates, or self-damage.
 _Avoid_: Attack, hit, combat damage
 
 **Primary Fire Damage**:
