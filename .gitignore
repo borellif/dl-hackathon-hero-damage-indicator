@@ -1,4 +1,5 @@
 helper/target/
+dist/
 **/__pycache__/
 *.py[cod]
 *.dem
