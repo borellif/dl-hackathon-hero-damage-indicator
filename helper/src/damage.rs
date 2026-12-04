@@ -24,11 +24,8 @@ use prost::Message as _;
 use valveprotos::common::{CDemoClassInfo, CnetMsgTick, EDemoCommands, NetMessages};
 use valveprotos::deadlock::{CCitadelUserMessageDamage, CitadelUserMessageIds};
 
-/// Serializer name for Deadlock player hero pawns.
-pub const PLAYER_PAWN_SERIALIZER: &str = "CCitadelPlayerPawn";
-
-/// Serializer name for Deadlock game rules proxy (pause & match start clock state).
-pub const GAME_RULES_PROXY_SERIALIZER: &str = "CCitadelGameRulesProxy";
+const PLAYER_PAWN_SERIALIZER: &str = "CCitadelPlayerPawn";
+const GAME_RULES_PROXY_SERIALIZER: &str = "CCitadelGameRulesProxy";
 
 /// Team ID for Amber Hand (`m_iTeamNum == 2`).
 pub const TEAM_AMBER: u8 = 2;
@@ -41,6 +38,10 @@ pub const DEFAULT_MIN_DAMAGE: f32 = 1.0;
 
 /// Default Deadlock build 6712+ tick interval (`1 / 64` seconds).
 pub const DEFAULT_TICK_INTERVAL: f32 = 1.0 / 64.0;
+
+const fn is_player_team(team: u8) -> bool {
+    matches!(team, TEAM_AMBER | TEAM_SAPPHIRE)
+}
 
 const PLAYER_PAWN_HASH: u64 = fxhash::hash_bytes(PLAYER_PAWN_SERIALIZER.as_bytes());
 const GAME_RULES_PROXY_HASH: u64 = fxhash::hash_bytes(GAME_RULES_PROXY_SERIALIZER.as_bytes());
@@ -58,7 +59,7 @@ const TOTAL_PAUSED_TICKS_HASH: u64 = fkey_from_path(&["m_pGameRules", "m_nTotalP
 /// SourceTV broadcast stream.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HeroDamageEvent {
-    /// Pause-accurate match clock (`#GameTime`) in seconds at the time of the hit.
+    /// Pause-accurate match clock (`#GameTime`) in seconds at the time of the **Hero Damage** event.
     pub game_time_sec: f32,
     /// Victim's spawned Hero ID (`CCitadelPlayerPawn.m_CCitadelHeroComponent.m_spawnedHero.m_nHeroID`).
     pub victim_hero_id: u32,
@@ -148,15 +149,15 @@ impl From<ParseError> for ParseDemoError {
 
 /// Tracked metadata for a live Source 2 entity needed for **Hero Damage** filtering.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EntityMetadata {
-    pub serializer_name: String,
-    pub team: Option<u8>,
-    pub hero_id: Option<u32>,
+struct EntityMetadata {
+    serializer_name: String,
+    team: Option<u8>,
+    hero_id: Option<u32>,
 }
 
 impl EntityMetadata {
     /// Creates metadata for an entity with the given serializer name, team, and optional Hero ID.
-    pub fn new(serializer_name: impl Into<String>, team: Option<u8>, hero_id: Option<u32>) -> Self {
+    fn new(serializer_name: impl Into<String>, team: Option<u8>, hero_id: Option<u32>) -> Self {
         Self {
             serializer_name: serializer_name.into(),
             team,
@@ -164,15 +165,26 @@ impl EntityMetadata {
         }
     }
 
-    /// Creates metadata for a spawned `CCitadelPlayerPawn` entity.
-    pub fn player_pawn(team: u8, hero_id: u32) -> Self {
+    #[cfg(test)]
+    fn player_pawn(team: u8, hero_id: u32) -> Self {
         Self::new(PLAYER_PAWN_SERIALIZER, Some(team), Some(hero_id))
     }
 
-    /// Creates metadata for a non-Hero NPC, objective, or world entity.
-    pub fn npc(serializer_name: impl Into<String>, team: Option<u8>) -> Self {
+    #[cfg(test)]
+    fn npc(serializer_name: impl Into<String>, team: Option<u8>) -> Self {
         Self::new(serializer_name, team, None)
     }
+}
+
+/// Partial update of `CCitadelGameRulesProxy.m_pGameRules` clock fields.
+///
+/// Fields left as `None` preserve their previous values on [`MatchClock`].
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct GameRulesUpdate {
+    pub game_start_time: Option<f32>,
+    pub paused: Option<bool>,
+    pub pause_start_tick: Option<i32>,
+    pub total_paused_ticks: Option<i32>,
 }
 
 /// Pause-accurate Deadlock `#GameTime` clock reconstructed from `CnetMsgTick`,
@@ -180,7 +192,6 @@ impl EntityMetadata {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MatchClock {
     net_tick: i64,
-    has_net_tick: bool,
     tick_interval: f32,
     game_start_time: f32,
     paused: bool,
@@ -206,7 +217,6 @@ impl MatchClock {
         };
         Self {
             net_tick: 0,
-            has_net_tick: false,
             tick_interval: valid_interval,
             game_start_time: 0.0,
             paused: false,
@@ -225,31 +235,24 @@ impl MatchClock {
     /// Updates the current server simulation tick from `CnetMsgTick.tick`.
     pub fn set_net_tick(&mut self, tick: u32) {
         self.net_tick = i64::from(tick);
-        self.has_net_tick = true;
     }
 
     /// Applies updated `CCitadelGameRulesProxy.m_pGameRules` clock fields.
     ///
     /// Fields passed as `None` leave their previous values intact.
-    pub fn update_game_rules(
-        &mut self,
-        game_start_time: Option<f32>,
-        paused: Option<bool>,
-        pause_start_tick: Option<i32>,
-        total_paused_ticks: Option<i32>,
-    ) {
-        if let Some(start_time) = game_start_time
+    pub fn update_game_rules(&mut self, update: GameRulesUpdate) {
+        if let Some(start_time) = update.game_start_time
             && start_time.is_finite()
         {
             self.game_start_time = start_time;
         }
-        if let Some(is_paused) = paused {
+        if let Some(is_paused) = update.paused {
             self.paused = is_paused;
         }
-        if let Some(start_tick) = pause_start_tick {
+        if let Some(start_tick) = update.pause_start_tick {
             self.pause_start_tick = i64::from(start_tick);
         }
-        if let Some(paused_ticks) = total_paused_ticks {
+        if let Some(paused_ticks) = update.total_paused_ticks {
             self.total_paused_ticks = i64::from(paused_ticks);
         }
     }
@@ -277,11 +280,6 @@ impl MatchClock {
     #[must_use]
     pub const fn net_tick(&self) -> i64 {
         self.net_tick
-    }
-
-    #[must_use]
-    pub const fn has_net_tick(&self) -> bool {
-        self.has_net_tick
     }
 
     #[must_use]
@@ -316,11 +314,11 @@ impl MatchClock {
 /// A damage message qualifies if and only if:
 /// - Both `entindex_victim` and `entindex_attacker` resolve to tracked `CCitadelPlayerPawn` entities,
 /// - `entindex_attacker != entindex_victim`,
-/// - Both pawns have valid, opposing teams (`attacker_team != victim_team`),
+/// - Both pawns belong to valid, opposing player teams (`TEAM_AMBER` vs `TEAM_SAPPHIRE`),
 /// - The victim pawn has a valid spawned `hero_id` (`> 0`),
 /// - `health_lost as f32 + damage_absorbed` (float field `28`) is finite, `> 0.0`, and `>= min_damage`.
 #[must_use]
-pub fn evaluate_damage_event(
+fn evaluate_damage_event(
     msg: &CCitadelUserMessageDamage,
     entities: &HashMap<i32, EntityMetadata>,
     game_time_sec: f32,
@@ -341,8 +339,8 @@ pub fn evaluate_damage_event(
         return None;
     }
 
-    let attacker_team = attacker.team.filter(|&team| team != 0)?;
-    let victim_team = victim.team.filter(|&team| team != 0)?;
+    let attacker_team = attacker.team.filter(|&team| is_player_team(team))?;
+    let victim_team = victim.team.filter(|&team| is_player_team(team))?;
     if attacker_team == victim_team {
         return None;
     }
@@ -367,6 +365,7 @@ pub fn evaluate_damage_event(
 pub struct DamageDecoder {
     min_damage: f32,
     collecting: bool,
+    roster_only: bool,
     stop_at_roster_len: Option<usize>,
     clock: MatchClock,
     serializer_names: HashMap<u64, String>,
@@ -389,6 +388,7 @@ impl DamageDecoder {
         Self {
             min_damage,
             collecting: true,
+            roster_only: false,
             stop_at_roster_len: None,
             clock: MatchClock::default(),
             serializer_names: HashMap::new(),
@@ -401,23 +401,20 @@ impl DamageDecoder {
 
     /// Creates a [`DamageDecoder`] configured for fast opening-snapshot roster discovery.
     ///
-    /// Once `target_heroes` distinct `(hero_id, team)` pawns are discovered, the
-    /// visitor returns [`DamageDecoderError::RosterComplete`] so the parser stops early.
+    /// Damage event decoding is permanently disabled in roster-scan mode even if
+    /// the parser toggles `set_collecting(true)`. Once `target_heroes` distinct
+    /// `(hero_id, team)` pawns are discovered, the visitor returns
+    /// [`DamageDecoderError::RosterComplete`] so the parser stops early.
     #[must_use]
     pub fn for_roster_scan(target_heroes: usize) -> Self {
         let mut decoder = Self::new(DEFAULT_MIN_DAMAGE);
-        decoder.collecting = false;
+        decoder.roster_only = true;
         decoder.stop_at_roster_len = Some(target_heroes);
         decoder
     }
 
-    /// Parses a seekable `.dem` replay reader end-to-end and returns the populated decoder.
-    pub fn parse_demo_reader<R: Read + Seek>(
-        reader: R,
-        min_damage: f32,
-    ) -> Result<Self, ParseDemoError> {
+    fn run_demo_reader<R: Read + Seek>(reader: R, decoder: Self) -> Result<Self, ParseDemoError> {
         let demo_file = DemoFile::start_reading(reader)?;
-        let decoder = Self::new(min_damage);
         let mut parser = Parser::from_stream_with_visitor(demo_file, decoder)?;
         match parser.run_to_end() {
             Ok(()) | Err(ParserError::Visitor(DamageDecoderError::RosterComplete)) => {
@@ -425,6 +422,14 @@ impl DamageDecoder {
             }
             Err(ParserError::Parse(err)) => Err(ParseDemoError::Parse(err)),
         }
+    }
+
+    /// Parses a seekable `.dem` replay reader end-to-end and returns the populated decoder.
+    pub fn parse_demo_reader<R: Read + Seek>(
+        reader: R,
+        min_damage: f32,
+    ) -> Result<Self, ParseDemoError> {
+        Self::run_demo_reader(reader, Self::new(min_damage))
     }
 
     /// Opens and parses a local `.dem` replay file end-to-end using buffered I/O.
@@ -443,15 +448,9 @@ impl DamageDecoder {
         target_heroes: usize,
     ) -> Result<Vec<(u32, u8)>, ParseDemoError> {
         let file = File::open(path)?;
-        let demo_file = DemoFile::start_reading(BufReader::new(file))?;
-        let decoder = Self::for_roster_scan(target_heroes);
-        let mut parser = Parser::from_stream_with_visitor(demo_file, decoder)?;
-        match parser.run_to_end() {
-            Ok(()) | Err(ParserError::Visitor(DamageDecoderError::RosterComplete)) => {
-                Ok(parser.into_visitor().roster())
-            }
-            Err(ParserError::Parse(err)) => Err(ParseDemoError::Parse(err)),
-        }
+        let decoder =
+            Self::run_demo_reader(BufReader::new(file), Self::for_roster_scan(target_heroes))?;
+        Ok(decoder.roster())
     }
 
     /// Returns the configured minimum damage threshold.
@@ -501,14 +500,14 @@ impl DamageDecoder {
         self.stats
     }
 
-    /// Returns the currently tracked entity metadata map.
+    #[cfg(test)]
     #[must_use]
-    pub const fn entities(&self) -> &HashMap<i32, EntityMetadata> {
+    const fn entities(&self) -> &HashMap<i32, EntityMetadata> {
         &self.entities
     }
 
     /// Registers serializer names from a decoded `CDemoClassInfo` message.
-    pub fn apply_class_info(&mut self, class_info: &CDemoClassInfo) {
+    fn apply_class_info(&mut self, class_info: &CDemoClassInfo) {
         for cls in &class_info.classes {
             let name = cls.network_name();
             if !name.is_empty() {
@@ -521,7 +520,7 @@ impl DamageDecoder {
     /// Resolves a serializer name hash from `CDemoClassInfo`, falling back to known
     /// built-in Deadlock serializer names if needed.
     #[must_use]
-    pub fn resolve_serializer_name(&self, serializer_hash: u64) -> Option<&str> {
+    fn resolve_serializer_name(&self, serializer_hash: u64) -> Option<&str> {
         if let Some(name) = self.serializer_names.get(&serializer_hash) {
             return Some(name.as_str());
         }
@@ -533,11 +532,11 @@ impl DamageDecoder {
     }
 
     /// Inserts or updates a tracked entity and records spawned hero roster entries.
-    pub fn record_entity(&mut self, entity_index: i32, meta: EntityMetadata) {
+    fn record_entity(&mut self, entity_index: i32, meta: EntityMetadata) {
         if meta.serializer_name == PLAYER_PAWN_SERIALIZER
             && let (Some(hero_id), Some(team)) = (meta.hero_id, meta.team)
             && hero_id > 0
-            && (team == TEAM_AMBER || team == TEAM_SAPPHIRE)
+            && is_player_team(team)
         {
             self.roster.insert(hero_id, team);
         }
@@ -545,13 +544,13 @@ impl DamageDecoder {
     }
 
     /// Removes a deleted or left-PVS entity from the live entity table.
-    pub fn remove_entity(&mut self, entity_index: i32) {
+    fn remove_entity(&mut self, entity_index: i32) {
         self.entities.remove(&entity_index);
     }
 
     /// Processes a decoded [`CCitadelUserMessageDamage`] against the current entity
     /// table and [`MatchClock`], updating stats and buffering any qualifying event.
-    pub fn process_damage_message(
+    fn process_damage_message(
         &mut self,
         msg: &CCitadelUserMessageDamage,
     ) -> Option<HeroDamageEvent> {
@@ -560,9 +559,9 @@ impl DamageDecoder {
         let event = evaluate_damage_event(msg, &self.entities, game_time_sec, self.min_damage)?;
 
         self.stats.qualifying_events += 1;
-        let hp_hit = msg.health_lost() > 0;
-        let shield_hit = msg.damage_absorbed() > 0.0;
-        match (hp_hit, shield_hit) {
+        let hp_damage = msg.health_lost() > 0;
+        let shield_damage = msg.damage_absorbed() > 0.0;
+        match (hp_damage, shield_damage) {
             (true, false) => self.stats.hp_only_events += 1,
             (false, true) => self.stats.shield_only_events += 1,
             (true, true) => self.stats.mixed_shield_hp_events += 1,
@@ -571,6 +570,44 @@ impl DamageDecoder {
 
         self.events.push(event);
         Some(event)
+    }
+
+    fn process_cmd(&mut self, cmd: EDemoCommands, data: &[u8]) {
+        if cmd == EDemoCommands::DemClassInfo {
+            match CDemoClassInfo::decode(data) {
+                Ok(class_info) => self.apply_class_info(&class_info),
+                Err(_) => self.stats.decode_errors += 1,
+            }
+        }
+    }
+
+    fn process_packet(&mut self, packet_type: u32, data: &[u8]) {
+        if packet_type == NetMessages::NetTick as u32 {
+            match CnetMsgTick::decode(data) {
+                Ok(msg) => {
+                    if let Some(tick) = msg.tick {
+                        self.clock.set_net_tick(tick);
+                    }
+                }
+                Err(_) => self.stats.decode_errors += 1,
+            }
+            return;
+        }
+
+        if packet_type == CitadelUserMessageIds::KEUserMsgDamage as u32 {
+            if self.roster_only || !self.collecting {
+                return;
+            }
+            match CCitadelUserMessageDamage::decode(data) {
+                Ok(msg) => {
+                    self.process_damage_message(&msg);
+                }
+                Err(_) => {
+                    self.stats.total_damage_messages += 1;
+                    self.stats.decode_errors += 1;
+                }
+            }
+        }
     }
 
     fn sync_tick_interval(&mut self, ctx: &Context) {
@@ -587,14 +624,7 @@ impl DamageDecoder {
         data: &[u8],
     ) -> Result<(), DamageDecoderError> {
         self.sync_tick_interval(ctx);
-
-        if cmd_header.cmd == EDemoCommands::DemClassInfo {
-            match CDemoClassInfo::decode(data) {
-                Ok(class_info) => self.apply_class_info(&class_info),
-                Err(_) => self.stats.decode_errors += 1,
-            }
-        }
-
+        self.process_cmd(cmd_header.cmd, data);
         Ok(())
     }
 
@@ -615,12 +645,12 @@ impl DamageDecoder {
         let serializer_hash = entity.serializer().serializer_name.hash;
 
         if serializer_hash == GAME_RULES_PROXY_HASH {
-            self.clock.update_game_rules(
-                entity.get_value::<f32>(&GAME_START_TIME_HASH),
-                entity.get_value::<bool>(&GAME_PAUSED_HASH),
-                read_i32_field(entity, PAUSE_START_TICK_HASH),
-                read_i32_field(entity, TOTAL_PAUSED_TICKS_HASH),
-            );
+            self.clock.update_game_rules(GameRulesUpdate {
+                game_start_time: entity.get_value::<f32>(&GAME_START_TIME_HASH),
+                paused: entity.get_value::<bool>(&GAME_PAUSED_HASH),
+                pause_start_tick: read_int_field(entity, PAUSE_START_TICK_HASH),
+                total_paused_ticks: read_int_field(entity, TOTAL_PAUSED_TICKS_HASH),
+            });
             let serializer_name = self
                 .resolve_serializer_name(serializer_hash)
                 .unwrap_or(GAME_RULES_PROXY_SERIALIZER)
@@ -635,8 +665,8 @@ impl DamageDecoder {
                 .resolve_serializer_name(serializer_hash)
                 .unwrap_or(PLAYER_PAWN_SERIALIZER)
                 .to_owned();
-            let team = read_u8_field(entity, TEAM_HASH);
-            let hero_id = read_u32_field(entity, PAWN_HERO_ID_HASH);
+            let team = read_int_field(entity, TEAM_HASH);
+            let hero_id = read_int_field(entity, PAWN_HERO_ID_HASH);
             self.record_entity(index, EntityMetadata::new(serializer_name, team, hero_id));
 
             if let Some(target) = self.stop_at_roster_len
@@ -656,34 +686,7 @@ impl DamageDecoder {
         data: &[u8],
     ) -> Result<(), DamageDecoderError> {
         self.sync_tick_interval(ctx);
-
-        if packet_type == NetMessages::NetTick as u32 {
-            match CnetMsgTick::decode(data) {
-                Ok(msg) => {
-                    if let Some(tick) = msg.tick {
-                        self.clock.set_net_tick(tick);
-                    }
-                }
-                Err(_) => self.stats.decode_errors += 1,
-            }
-            return Ok(());
-        }
-
-        if packet_type == CitadelUserMessageIds::KEUserMsgDamage as u32 {
-            if !self.collecting {
-                return Ok(());
-            }
-            match CCitadelUserMessageDamage::decode(data) {
-                Ok(msg) => {
-                    self.process_damage_message(&msg);
-                }
-                Err(_) => {
-                    self.stats.total_damage_messages += 1;
-                    self.stats.decode_errors += 1;
-                }
-            }
-        }
-
+        self.process_packet(packet_type, data);
         Ok(())
     }
 
@@ -786,33 +789,23 @@ impl AsyncVisitor for DamageDecoder {
     }
 }
 
-fn read_u8_field(entity: &Entity, key: u64) -> Option<u8> {
+fn read_int_field<T>(entity: &Entity, key: u64) -> Option<T>
+where
+    T: TryFrom<u64> + TryFrom<i64>,
+{
     match entity.get_field_value(&key)? {
-        FieldValue::U64(v) => u8::try_from(*v).ok(),
-        FieldValue::I64(v) => u8::try_from(*v).ok(),
-        _ => None,
-    }
-}
-
-fn read_u32_field(entity: &Entity, key: u64) -> Option<u32> {
-    match entity.get_field_value(&key)? {
-        FieldValue::U64(v) => u32::try_from(*v).ok(),
-        FieldValue::I64(v) => u32::try_from(*v).ok(),
-        _ => None,
-    }
-}
-
-fn read_i32_field(entity: &Entity, key: u64) -> Option<i32> {
-    match entity.get_field_value(&key)? {
-        FieldValue::I64(v) => i32::try_from(*v).ok(),
-        FieldValue::U64(v) => i32::try_from(*v).ok(),
+        FieldValue::U64(v) => T::try_from(*v).ok(),
+        FieldValue::I64(v) => T::try_from(*v).ok(),
         _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
     use super::*;
+    use valveprotos::common::CDemoPacket;
     use valveprotos::common::c_demo_class_info::ClassT;
 
     const DEFAULT_REPLAY_135966048: &str = "/mnt/c/Program Files (x86)/Steam/steamapps/common/Deadlock/game/citadel/replays/135966048.dem";
@@ -847,10 +840,10 @@ mod tests {
     fn includes_enemy_hero_hp_shield_only_and_mixed_damage() {
         let entities = base_hero_entities();
 
-        // 1. Enemy Hero HP-only hit
-        let hp_hit = damage_msg(1, 3, 42, 0.0);
-        let hp_event = evaluate_damage_event(&hp_hit, &entities, 125.5, DEFAULT_MIN_DAMAGE)
-            .expect("enemy hero HP hit must be included");
+        // 1. Enemy Hero HP-only Hero Damage event
+        let hp_damage = damage_msg(1, 3, 42, 0.0);
+        let hp_event = evaluate_damage_event(&hp_damage, &entities, 125.5, DEFAULT_MIN_DAMAGE)
+            .expect("enemy hero HP Hero Damage event must be included");
         assert_eq!(
             hp_event,
             HeroDamageEvent {
@@ -860,13 +853,13 @@ mod tests {
             }
         );
 
-        // 2. Enemy Hero shield-only hit using float field 28 (`damage_absorbed`),
+        // 2. Enemy Hero shield-only Hero Damage event using float field 28 (`damage_absorbed`),
         //    with deprecated field 10 intentionally left 0.
-        let mut shield_hit = damage_msg(4, 2, 0, 25.0);
-        shield_hit.damage_absorbed_deprecated = Some(0);
+        let mut shield_damage = damage_msg(4, 2, 0, 25.0);
+        shield_damage.damage_absorbed_deprecated = Some(0);
         let shield_event =
-            evaluate_damage_event(&shield_hit, &entities, 210.25, DEFAULT_MIN_DAMAGE)
-                .expect("enemy hero shield-only hit must be included");
+            evaluate_damage_event(&shield_damage, &entities, 210.25, DEFAULT_MIN_DAMAGE)
+                .expect("enemy hero shield-only Hero Damage event must be included");
         assert_eq!(
             shield_event,
             HeroDamageEvent {
@@ -876,10 +869,11 @@ mod tests {
             }
         );
 
-        // 3. Enemy Hero mixed shield + HP hit
-        let mixed_hit = damage_msg(1, 4, 18, 12.5);
-        let mixed_event = evaluate_damage_event(&mixed_hit, &entities, 305.0, DEFAULT_MIN_DAMAGE)
-            .expect("enemy hero mixed shield+HP hit must be included");
+        // 3. Enemy Hero mixed shield + HP Hero Damage event
+        let mixed_damage = damage_msg(1, 4, 18, 12.5);
+        let mixed_event =
+            evaluate_damage_event(&mixed_damage, &entities, 305.0, DEFAULT_MIN_DAMAGE)
+                .expect("enemy hero mixed shield+HP Hero Damage event must be included");
         assert_eq!(
             mixed_event,
             HeroDamageEvent {
@@ -896,8 +890,8 @@ mod tests {
         assert!(evaluate_damage_event(&exact_shield, &entities, 10.0, 1.0).is_some());
 
         // 5. Custom min_damage threshold
-        assert!(evaluate_damage_event(&shield_hit, &entities, 210.25, 25.0).is_some());
-        assert!(evaluate_damage_event(&shield_hit, &entities, 210.25, 25.1).is_none());
+        assert!(evaluate_damage_event(&shield_damage, &entities, 210.25, 25.0).is_some());
+        assert!(evaluate_damage_event(&shield_damage, &entities, 210.25, 25.1).is_none());
     }
 
     #[test]
@@ -912,14 +906,15 @@ mod tests {
             EntityMetadata::npc("CNPC_McGinnisTurret", Some(TEAM_SAPPHIRE)),
         );
 
-        // 1. Hero-owned turret / summon hit: Source 2 attributes `entindex_attacker`
+        // 1. Hero-owned turret / summon Hero Damage event: Source 2 attributes `entindex_attacker`
         //    to the owning Hero's `CCitadelPlayerPawn` while `attacker_class != 1`
         //    and `entindex_attacking_object` points to the turret/summon entity.
-        let mut turret_hit = damage_msg(4, 1, 14, 0.0);
-        turret_hit.attacker_class = Some(0);
-        turret_hit.entindex_attacking_object = Some(501);
-        let turret_event = evaluate_damage_event(&turret_hit, &entities, 400.0, DEFAULT_MIN_DAMAGE)
-            .expect("hero-owned turret hit must be included");
+        let mut turret_damage = damage_msg(4, 1, 14, 0.0);
+        turret_damage.attacker_class = Some(0);
+        turret_damage.entindex_attacking_object = Some(501);
+        let turret_event =
+            evaluate_damage_event(&turret_damage, &entities, 400.0, DEFAULT_MIN_DAMAGE)
+                .expect("hero-owned turret Hero Damage event must be included");
         assert_eq!(
             turret_event,
             HeroDamageEvent {
@@ -929,11 +924,12 @@ mod tests {
             }
         );
 
-        let mut summon_hit = damage_msg(4, 2, 0, 9.5);
-        summon_hit.attacker_class = Some(2);
-        summon_hit.entindex_attacking_object = Some(500);
-        let summon_event = evaluate_damage_event(&summon_hit, &entities, 401.0, DEFAULT_MIN_DAMAGE)
-            .expect("hero-owned summon shield hit must be included");
+        let mut summon_damage = damage_msg(4, 2, 0, 9.5);
+        summon_damage.attacker_class = Some(2);
+        summon_damage.entindex_attacking_object = Some(500);
+        let summon_event =
+            evaluate_damage_event(&summon_damage, &entities, 401.0, DEFAULT_MIN_DAMAGE)
+                .expect("hero-owned summon shield Hero Damage event must be included");
         assert_eq!(
             summon_event,
             HeroDamageEvent {
@@ -1014,11 +1010,19 @@ mod tests {
             62,
             EntityMetadata::new(PLAYER_PAWN_SERIALIZER, Some(TEAM_SAPPHIRE), Some(0)),
         );
+        entities.insert(
+            63,
+            EntityMetadata::new(PLAYER_PAWN_SERIALIZER, Some(1), Some(10)),
+        );
+        entities.insert(
+            64,
+            EntityMetadata::new(PLAYER_PAWN_SERIALIZER, Some(4), Some(11)),
+        );
 
         // 1. Self-damage (including Shiv Bloodletting self-replayed NPC bleeds)
-        let self_hit = damage_msg(3, 3, 25, 0.0);
+        let self_damage = damage_msg(3, 3, 25, 0.0);
         assert_eq!(
-            evaluate_damage_event(&self_hit, &entities, 100.0, DEFAULT_MIN_DAMAGE),
+            evaluate_damage_event(&self_damage, &entities, 100.0, DEFAULT_MIN_DAMAGE),
             None
         );
 
@@ -1104,13 +1108,21 @@ mod tests {
             None
         );
 
-        // 7. Uninitialized pawn metadata (missing/zero team or hero_id) and NaN damage
+        // 7. Uninitialized pawn metadata (missing/zero/non-player team or hero_id) and NaN damage
         assert_eq!(
             evaluate_damage_event(&damage_msg(60, 3, 20, 0.0), &entities, 100.0, 1.0),
             None
         );
         assert_eq!(
             evaluate_damage_event(&damage_msg(61, 3, 20, 0.0), &entities, 100.0, 1.0),
+            None
+        );
+        assert_eq!(
+            evaluate_damage_event(&damage_msg(63, 3, 20, 0.0), &entities, 100.0, 1.0),
+            None
+        );
+        assert_eq!(
+            evaluate_damage_event(&damage_msg(1, 64, 20, 0.0), &entities, 100.0, 1.0),
             None
         );
         assert_eq!(
@@ -1128,7 +1140,12 @@ mod tests {
         let tick_interval = 1.0_f32 / 64.0_f32;
         let game_start_time = 120.0_f32; // Match starts at tick 7680
         let mut clock = MatchClock::new(tick_interval);
-        clock.update_game_rules(Some(game_start_time), Some(false), Some(0), Some(0));
+        clock.update_game_rules(GameRulesUpdate {
+            game_start_time: Some(game_start_time),
+            paused: Some(false),
+            pause_start_tick: Some(0),
+            total_paused_ticks: Some(0),
+        });
 
         // Pre-game (tick 7040 = 110.0s -> #GameTime = -10.0s)
         clock.set_net_tick(7040);
@@ -1143,7 +1160,12 @@ mod tests {
         assert!((clock.game_time_sec() - 100.0).abs() < 1e-5);
 
         // --- Pause 1: starts at tick 14080, lasts 1920 ticks (30.0s) until tick 16000 ---
-        clock.update_game_rules(None, Some(true), Some(14_080), Some(0));
+        clock.update_game_rules(GameRulesUpdate {
+            paused: Some(true),
+            pause_start_tick: Some(14_080),
+            total_paused_ticks: Some(0),
+            ..Default::default()
+        });
         clock.set_net_tick(15_000);
         assert_eq!(clock.effective_tick(), 14_080);
         assert!(
@@ -1154,7 +1176,11 @@ mod tests {
         assert!((clock.game_time_sec() - 100.0).abs() < 1e-5);
 
         // Unpause 1 at tick 16000 -> total_paused_ticks = 1920
-        clock.update_game_rules(None, Some(false), None, Some(1920));
+        clock.update_game_rules(GameRulesUpdate {
+            paused: Some(false),
+            total_paused_ticks: Some(1920),
+            ..Default::default()
+        });
         clock.set_net_tick(16_000);
         assert_eq!(clock.effective_tick(), 14_080);
         assert!(
@@ -1167,13 +1193,22 @@ mod tests {
         assert!((clock.game_time_sec() - 150.0).abs() < 1e-5);
 
         // --- Pause 2: starts at tick 19200, lasts 2560 ticks (40.0s) until tick 21760 ---
-        clock.update_game_rules(None, Some(true), Some(19_200), Some(1920));
+        clock.update_game_rules(GameRulesUpdate {
+            paused: Some(true),
+            pause_start_tick: Some(19_200),
+            total_paused_ticks: Some(1920),
+            ..Default::default()
+        });
         clock.set_net_tick(20_500);
         assert_eq!(clock.effective_tick(), 17_280);
         assert!((clock.game_time_sec() - 150.0).abs() < 1e-5);
 
         // Unpause 2 at tick 21760 -> total_paused_ticks = 4480 (70.0s)
-        clock.update_game_rules(None, Some(false), None, Some(4480));
+        clock.update_game_rules(GameRulesUpdate {
+            paused: Some(false),
+            total_paused_ticks: Some(4480),
+            ..Default::default()
+        });
         clock.set_net_tick(21_760);
         assert!((clock.game_time_sec() - 150.0).abs() < 1e-5);
 
@@ -1182,13 +1217,22 @@ mod tests {
         assert!((clock.game_time_sec() - 175.0).abs() < 1e-5);
 
         // --- Pause 3: starts at tick 23360, lasts 2709 ticks (~42.328125s) -> cumulative 7189 ticks (~112.33s) ---
-        clock.update_game_rules(None, Some(true), Some(23_360), Some(4480));
+        clock.update_game_rules(GameRulesUpdate {
+            paused: Some(true),
+            pause_start_tick: Some(23_360),
+            total_paused_ticks: Some(4480),
+            ..Default::default()
+        });
         clock.set_net_tick(25_000);
         assert_eq!(clock.effective_tick(), 18_880);
         assert!((clock.game_time_sec() - 175.0).abs() < 1e-5);
 
         // Unpause 3 at tick 26069 -> total_paused_ticks = 7189 (112.328125s ≈ 112.33s)
-        clock.update_game_rules(None, Some(false), None, Some(7189));
+        clock.update_game_rules(GameRulesUpdate {
+            paused: Some(false),
+            total_paused_ticks: Some(7189),
+            ..Default::default()
+        });
         clock.set_net_tick(26_069);
         assert_eq!(clock.effective_tick(), 18_880);
         assert!((clock.game_time_sec() - 175.0).abs() < 1e-5);
@@ -1200,7 +1244,12 @@ mod tests {
         assert!((clock.game_time_sec() - 185.0).abs() < 1e-5);
 
         // Fallback guard: paused == true with pause_start_tick == 0 uses net_tick - total_paused_ticks
-        clock.update_game_rules(None, Some(true), Some(0), Some(7189));
+        clock.update_game_rules(GameRulesUpdate {
+            paused: Some(true),
+            pause_start_tick: Some(0),
+            total_paused_ticks: Some(7189),
+            ..Default::default()
+        });
         assert_eq!(clock.effective_tick(), 26_069 + 640 - 7189);
         assert!((clock.game_time_sec() - 185.0).abs() < 1e-5);
     }
@@ -1269,7 +1318,7 @@ mod tests {
             CCitadelUserMessageDamage::decode(shield_wire.as_slice()).expect("decode shield wire");
         let shield_ev = decoder
             .process_damage_message(&shield_decoded)
-            .expect("round-tripped shield-only hit must qualify");
+            .expect("round-tripped shield-only Hero Damage event must qualify");
         assert_eq!(shield_ev.damage_total, 15.0);
         assert!(
             decoder
@@ -1285,6 +1334,7 @@ mod tests {
         // Delete entity 7 -> subsequent damage involving entity 7 is excluded,
         // while the discovered roster retains all 12 heroes.
         decoder.remove_entity(7);
+        assert!(!decoder.entities().contains_key(&7));
         assert!(
             decoder
                 .process_damage_message(&damage_msg(1, 7, 50, 0.0))
@@ -1305,11 +1355,371 @@ mod tests {
         assert!(decoder.events().is_empty());
     }
 
+    struct LsbBitWriter {
+        bytes: Vec<u8>,
+        bit_pos: usize,
+    }
+
+    impl LsbBitWriter {
+        fn new() -> Self {
+            Self {
+                bytes: Vec::new(),
+                bit_pos: 0,
+            }
+        }
+
+        fn write_bits(&mut self, value: u64, count: usize) {
+            for i in 0..count {
+                let byte_idx = self.bit_pos / 8;
+                let bit_in_byte = self.bit_pos % 8;
+                if byte_idx == self.bytes.len() {
+                    self.bytes.push(0);
+                }
+                if ((value >> i) & 1) != 0 {
+                    self.bytes[byte_idx] |= 1 << bit_in_byte;
+                }
+                self.bit_pos += 1;
+            }
+        }
+
+        fn write_ubitvar(&mut self, value: u32) {
+            if value < 16 {
+                self.write_bits(u64::from(value), 6);
+            } else if value < 256 {
+                self.write_bits(u64::from((1 << 4) | (value & 0x0f)), 6);
+                self.write_bits(u64::from(value >> 4), 4);
+            } else if value < 4096 {
+                self.write_bits(u64::from((2 << 4) | (value & 0x0f)), 6);
+                self.write_bits(u64::from(value >> 4), 8);
+            } else {
+                self.write_bits(u64::from((3 << 4) | (value & 0x0f)), 6);
+                self.write_bits(u64::from(value >> 4), 28);
+            }
+        }
+
+        fn write_varuint32(&mut self, mut value: u32) {
+            loop {
+                let mut byte = (value & 0x7f) as u8;
+                value >>= 7;
+                if value != 0 {
+                    byte |= 0x80;
+                }
+                self.write_bits(u64::from(byte), 8);
+                if value == 0 {
+                    break;
+                }
+            }
+        }
+
+        fn write_packet(&mut self, packet_type: u32, payload: &[u8]) {
+            self.write_ubitvar(packet_type);
+            self.write_varuint32(payload.len() as u32);
+            for &byte in payload {
+                self.write_bits(u64::from(byte), 8);
+            }
+        }
+
+        fn into_bytes(self) -> Vec<u8> {
+            self.bytes
+        }
+    }
+
+    fn push_varuint32(buf: &mut Vec<u8>, mut value: u32) {
+        loop {
+            let mut byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value != 0 {
+                byte |= 0x80;
+            }
+            buf.push(byte);
+            if value == 0 {
+                break;
+            }
+        }
+    }
+
+    fn push_demo_cmd(buf: &mut Vec<u8>, cmd: EDemoCommands, tick: u32, payload: &[u8]) {
+        push_varuint32(buf, cmd as u32);
+        push_varuint32(buf, tick);
+        push_varuint32(buf, payload.len() as u32);
+        buf.extend_from_slice(payload);
+    }
+
+    fn build_synthetic_demo(cmds: &[(EDemoCommands, u32, Vec<u8>)]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"PBDEMS2\0");
+        buf.extend_from_slice(&0_i32.to_le_bytes());
+        buf.extend_from_slice(&0_i32.to_le_bytes());
+        for (cmd, tick, payload) in cmds {
+            push_demo_cmd(&mut buf, *cmd, *tick, payload);
+        }
+        push_demo_cmd(&mut buf, EDemoCommands::DemStop, 0, &[]);
+        buf
+    }
+
     #[test]
-    #[ignore = "requires local Deadlock build-6895 replay 135966048.dem (or HDI_REPLAY_PATH / HDI_TEST_REPLAY)"]
+    fn visitor_dispatch_handles_net_tick_class_info_damage_and_decode_errors() {
+        let malformed_protobuf: Vec<u8> = vec![
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02,
+        ];
+
+        let class_info_bytes = CDemoClassInfo {
+            classes: vec![ClassT {
+                class_id: Some(7),
+                network_name: Some("CNPC_CustomTest".to_owned()),
+                table_name: Some("CNPC_CustomTest".to_owned()),
+            }],
+        }
+        .encode_to_vec();
+
+        let net_tick_bytes = CnetMsgTick {
+            tick: Some(6400),
+            ..Default::default()
+        }
+        .encode_to_vec();
+
+        let valid_damage_bytes = damage_msg(1, 3, 35, 10.0).encode_to_vec();
+
+        let mut packets = LsbBitWriter::new();
+        packets.write_packet(NetMessages::NetTick as u32, &net_tick_bytes);
+        packets.write_packet(NetMessages::NetTick as u32, &malformed_protobuf);
+        packets.write_packet(
+            CitadelUserMessageIds::KEUserMsgDamage as u32,
+            &malformed_protobuf,
+        );
+        packets.write_packet(
+            CitadelUserMessageIds::KEUserMsgDamage as u32,
+            &valid_damage_bytes,
+        );
+
+        let demo_packet_bytes = CDemoPacket {
+            data: Some(packets.into_bytes()),
+        }
+        .encode_to_vec();
+
+        let demo_bytes = build_synthetic_demo(&[
+            (EDemoCommands::DemClassInfo, 0, class_info_bytes),
+            (EDemoCommands::DemClassInfo, 0, malformed_protobuf),
+            (EDemoCommands::DemPacket, 6400, demo_packet_bytes),
+        ]);
+
+        let mut decoder = DamageDecoder::new(DEFAULT_MIN_DAMAGE);
+        decoder.record_entity(1, EntityMetadata::player_pawn(TEAM_AMBER, 1));
+        decoder.record_entity(3, EntityMetadata::player_pawn(TEAM_SAPPHIRE, 19));
+
+        let demo_file = DemoFile::start_reading(Cursor::new(demo_bytes))
+            .expect("synthetic demo header must parse");
+        let mut parser = Parser::from_stream_with_visitor(demo_file, decoder)
+            .expect("parser creation must succeed");
+        parser
+            .run_to_end()
+            .expect("visitor dispatch must tolerate malformed protobuf payloads without panicking");
+
+        let decoder = parser.into_visitor();
+        assert_eq!(
+            decoder.resolve_serializer_name(fxhash::hash_bytes(b"CNPC_CustomTest")),
+            Some("CNPC_CustomTest")
+        );
+        assert_eq!(decoder.clock().net_tick(), 6400);
+        assert!((decoder.clock().game_time_sec() - 100.0).abs() < 1e-5);
+
+        let stats = decoder.stats();
+        assert_eq!(
+            stats.decode_errors, 3,
+            "expected decode_errors for malformed DemClassInfo, NetTick, and KEUserMsgDamage"
+        );
+        assert_eq!(stats.total_damage_messages, 2);
+        assert_eq!(stats.qualifying_events, 1);
+        assert_eq!(stats.mixed_shield_hp_events, 1);
+        assert_eq!(
+            decoder.events(),
+            &[HeroDamageEvent {
+                game_time_sec: 100.0,
+                victim_hero_id: 19,
+                damage_total: 45.0,
+            }]
+        );
+    }
+
+    #[test]
+    fn set_collecting_and_roster_only_suppress_damage_recording() {
+        let valid_damage_bytes = damage_msg(1, 3, 25, 0.0).encode_to_vec();
+        let malformed_damage_bytes = [0xff_u8; 11];
+        let tick_bytes = CnetMsgTick {
+            tick: Some(3200),
+            ..Default::default()
+        }
+        .encode_to_vec();
+
+        // 1. should_track_entity filters on both Visitor and AsyncVisitor
+        let mut decoder = DamageDecoder::new(DEFAULT_MIN_DAMAGE);
+        assert!(Visitor::should_track_entity(&decoder, PLAYER_PAWN_HASH));
+        assert!(Visitor::should_track_entity(
+            &decoder,
+            GAME_RULES_PROXY_HASH
+        ));
+        assert!(!Visitor::should_track_entity(
+            &decoder,
+            fxhash::hash_bytes(b"CNPC_Trooper")
+        ));
+        assert!(AsyncVisitor::should_track_entity(
+            &decoder,
+            PLAYER_PAWN_HASH
+        ));
+        assert!(AsyncVisitor::should_track_entity(
+            &decoder,
+            GAME_RULES_PROXY_HASH
+        ));
+        assert!(!AsyncVisitor::should_track_entity(
+            &decoder,
+            fxhash::hash_bytes(b"CNPC_Trooper")
+        ));
+
+        decoder.record_entity(1, EntityMetadata::player_pawn(TEAM_AMBER, 1));
+        decoder.record_entity(3, EntityMetadata::player_pawn(TEAM_SAPPHIRE, 19));
+
+        // 2. set_collecting(false) suppresses both valid and malformed damage packets,
+        //    while NetTick continues advancing MatchClock.
+        Visitor::set_collecting(&mut decoder, false);
+        decoder.process_packet(NetMessages::NetTick as u32, &tick_bytes);
+        decoder.process_packet(
+            CitadelUserMessageIds::KEUserMsgDamage as u32,
+            &valid_damage_bytes,
+        );
+        decoder.process_packet(
+            CitadelUserMessageIds::KEUserMsgDamage as u32,
+            &malformed_damage_bytes,
+        );
+        assert_eq!(decoder.clock().net_tick(), 3200);
+        assert!(decoder.events().is_empty());
+        assert_eq!(decoder.stats().total_damage_messages, 0);
+        assert_eq!(decoder.stats().decode_errors, 0);
+
+        // Re-enabling collecting via AsyncVisitor resumes damage event recording.
+        AsyncVisitor::set_collecting(&mut decoder, true);
+        decoder.process_packet(
+            CitadelUserMessageIds::KEUserMsgDamage as u32,
+            &valid_damage_bytes,
+        );
+        decoder.process_packet(
+            CitadelUserMessageIds::KEUserMsgDamage as u32,
+            &malformed_damage_bytes,
+        );
+        assert_eq!(decoder.events().len(), 1);
+        assert_eq!(decoder.stats().total_damage_messages, 2);
+        assert_eq!(decoder.stats().decode_errors, 1);
+
+        // 3. Roster-scan mode permanently suppresses damage recording even if
+        //    set_collecting(true) is called directly or by haste's Parser.
+        let mut roster_decoder = DamageDecoder::for_roster_scan(12);
+        roster_decoder.record_entity(1, EntityMetadata::player_pawn(TEAM_AMBER, 1));
+        roster_decoder.record_entity(3, EntityMetadata::player_pawn(TEAM_SAPPHIRE, 19));
+        Visitor::set_collecting(&mut roster_decoder, true);
+        AsyncVisitor::set_collecting(&mut roster_decoder, true);
+        roster_decoder.process_packet(
+            CitadelUserMessageIds::KEUserMsgDamage as u32,
+            &valid_damage_bytes,
+        );
+        roster_decoder.process_packet(
+            CitadelUserMessageIds::KEUserMsgDamage as u32,
+            &malformed_damage_bytes,
+        );
+        assert!(roster_decoder.events().is_empty());
+        assert_eq!(roster_decoder.stats().total_damage_messages, 0);
+        assert_eq!(roster_decoder.stats().decode_errors, 0);
+
+        // Also verify end-to-end through haste's Parser (which invokes set_collecting).
+        let mut packets = LsbBitWriter::new();
+        packets.write_packet(
+            CitadelUserMessageIds::KEUserMsgDamage as u32,
+            &valid_damage_bytes,
+        );
+        let demo_bytes = build_synthetic_demo(&[(
+            EDemoCommands::DemPacket,
+            640,
+            CDemoPacket {
+                data: Some(packets.into_bytes()),
+            }
+            .encode_to_vec(),
+        )]);
+        let demo_file = DemoFile::start_reading(Cursor::new(demo_bytes))
+            .expect("synthetic demo header must parse");
+        let mut parser = Parser::from_stream_with_visitor(demo_file, roster_decoder)
+            .expect("parser creation must succeed");
+        parser
+            .run_to_end()
+            .expect("roster scan demo parse must succeed");
+        let roster_decoder = parser.into_visitor();
+        assert!(roster_decoder.events().is_empty());
+        assert_eq!(roster_decoder.stats().total_damage_messages, 0);
+        assert_eq!(
+            roster_decoder.roster(),
+            vec![(1, TEAM_AMBER), (19, TEAM_SAPPHIRE)]
+        );
+    }
+
+    #[test]
+    fn match_clock_and_decoder_state_updates() {
+        // Invalid tick intervals fall back to DEFAULT_TICK_INTERVAL
+        for invalid in [0.0_f32, -0.01, f32::NAN, f32::INFINITY] {
+            let clock = MatchClock::new(invalid);
+            assert_eq!(clock.tick_interval(), DEFAULT_TICK_INTERVAL);
+        }
+
+        let mut clock = MatchClock::default();
+        clock.set_tick_interval(0.0);
+        clock.set_tick_interval(-1.0);
+        clock.set_tick_interval(f32::NAN);
+        assert_eq!(clock.tick_interval(), DEFAULT_TICK_INTERVAL);
+
+        clock.set_tick_interval(1.0 / 32.0);
+        assert_eq!(clock.tick_interval(), 1.0 / 32.0);
+
+        clock.update_game_rules(GameRulesUpdate {
+            game_start_time: Some(50.0),
+            paused: Some(true),
+            pause_start_tick: Some(3200),
+            total_paused_ticks: Some(64),
+        });
+        // Non-finite game_start_time and omitted None fields preserve previous state
+        clock.update_game_rules(GameRulesUpdate {
+            game_start_time: Some(f32::NAN),
+            ..Default::default()
+        });
+        assert_eq!(clock.game_start_time(), 50.0);
+        assert!(clock.is_paused());
+        assert_eq!(clock.pause_start_tick(), 3200);
+        assert_eq!(clock.total_paused_ticks(), 64);
+
+        let mut decoder = DamageDecoder::new(5.0);
+        assert_eq!(decoder.min_damage(), 5.0);
+        decoder.record_entity(1, EntityMetadata::player_pawn(TEAM_AMBER, 1));
+        decoder.record_entity(2, EntityMetadata::player_pawn(TEAM_SAPPHIRE, 19));
+        assert!(
+            decoder
+                .process_damage_message(&damage_msg(1, 2, 4, 0.0))
+                .is_none()
+        );
+        assert!(
+            decoder
+                .process_damage_message(&damage_msg(1, 2, 5, 0.0))
+                .is_some()
+        );
+        let events = decoder.into_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].damage_total, 5.0);
+
+        let err = DamageDecoder::parse_demo_reader(Cursor::new(b"NOT_A_DEMO"), DEFAULT_MIN_DAMAGE)
+            .expect_err("invalid magic bytes must fail with header error");
+        assert!(matches!(err, ParseDemoError::Header(_)));
+        assert!(err.to_string().contains("invalid demo header"));
+    }
+
+    #[test]
+    #[ignore = "requires local Deadlock build-6895 replay 135966048.dem (or HDI_TEST_REPLAY / HDI_REPLAY_PATH)"]
     fn smoke_parse_local_replay_135966048() {
-        let replay_path = std::env::var("HDI_REPLAY_PATH")
-            .or_else(|_| std::env::var("HDI_TEST_REPLAY"))
+        let replay_path = std::env::var("HDI_TEST_REPLAY")
+            .or_else(|_| std::env::var("HDI_REPLAY_PATH"))
             .unwrap_or_else(|_| DEFAULT_REPLAY_135966048.to_owned());
 
         let decoder = DamageDecoder::parse_demo_file(&replay_path, DEFAULT_MIN_DAMAGE)

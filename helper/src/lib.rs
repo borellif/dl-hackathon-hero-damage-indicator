@@ -7,8 +7,8 @@
 //! # Crate Architecture
 //!
 //! - [`config`]: Shared configuration, `hdi.toml` parser, CLI overrides, and validation.
+//! - [`damage`]: Hero-vs-hero damage decoder and pause-accurate match clock.
 //! - Reserved downstream modules (planned in subsequent milestones):
-//!   - `damage`: Hero-vs-hero damage decoder and pause-accurate match clock.
 //!   - `source`: Replay file and SourceTV broadcast stream adapters.
 //!   - `engine`: Pure highlight state machine (`HighlightEngine`).
 //!   - `heroes`: Multi-locale hero identity and slot resolver.
