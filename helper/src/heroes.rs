@@ -42,11 +42,12 @@ struct BuiltinHero {
     display_name: &'static str,
 }
 
-/// Built-in canonical Deadlock Hero table derived from Valve's `heroes.vdata`
-/// and `citadel_gc_english.txt` (including build `6895` playable Heroes and
-/// Hero Labs / pre-release Heroes).
-const BUILTIN_HEROES: &[BuiltinHero] = &[
-    // Playable Deadlock roster (38 Heroes, including build 6895)
+/// Playable Deadlock Hero table derived from Valve's `heroes.vdata` and
+/// `citadel_gc_english.txt` (38 playable Heroes, including build `6895`).
+///
+/// Always seeded ahead of [`BUILTIN_HERO_LABS`] and given priority so no
+/// Hero Labs entry can ever shadow a playable Hero or locale override.
+const BUILTIN_PLAYABLE_HEROES: &[BuiltinHero] = &[
     BuiltinHero {
         hero_id: 1,
         internal_key: "hero_inferno",
@@ -237,7 +238,13 @@ const BUILTIN_HEROES: &[BuiltinHero] = &[
         internal_key: "hero_unicorn",
         display_name: "Celeste",
     },
-    // Hero Labs / experimental / upcoming Heroes present in heroes.vdata
+];
+
+/// Hero Labs / experimental / upcoming Heroes present in `heroes.vdata`.
+///
+/// Seeded strictly after [`BUILTIN_PLAYABLE_HEROES`] and prevented from
+/// shadowing any playable Hero name mapping.
+const BUILTIN_HERO_LABS: &[BuiltinHero] = &[
     BuiltinHero {
         hero_id: 21,
         internal_key: "hero_kali",
@@ -350,6 +357,18 @@ const BUILTIN_HEROES: &[BuiltinHero] = &[
     },
 ];
 
+fn all_builtin_heroes() -> impl Iterator<Item = &'static BuiltinHero> {
+    BUILTIN_PLAYABLE_HEROES
+        .iter()
+        .chain(BUILTIN_HERO_LABS.iter())
+}
+
+fn is_playable_hero_id(hero_id: u32) -> bool {
+    BUILTIN_PLAYABLE_HEROES
+        .iter()
+        .any(|entry| entry.hero_id == hero_id)
+}
+
 /// Multi-locale resolver mapping displayed Hero names and internal `hero_*`
 /// tokens to canonical Deadlock `m_nHeroID` values.
 #[derive(Debug, Clone)]
@@ -376,21 +395,29 @@ impl HeroResolver {
     /// Builds a [`HeroResolver`] populated strictly from the built-in English
     /// fallback table with zero filesystem I/O.
     pub fn with_builtin_fallback() -> Self {
-        let cap = BUILTIN_HEROES.len();
+        let cap = BUILTIN_PLAYABLE_HEROES.len() + BUILTIN_HERO_LABS.len();
         let mut name_to_id = HashMap::with_capacity(cap * 2);
         let mut key_to_id = HashMap::with_capacity(cap);
         let mut id_to_display_name = HashMap::with_capacity(cap);
         let mut id_to_key = HashMap::with_capacity(cap);
 
-        for entry in BUILTIN_HEROES {
-            key_to_id.insert(entry.internal_key, entry.hero_id);
-            id_to_key.insert(entry.hero_id, entry.internal_key);
-            id_to_display_name.insert(entry.hero_id, entry.display_name.to_string());
+        // Seed playable Heroes first, then Hero Labs entries via `or_insert` so
+        // no Hero Labs entry can shadow a playable Hero.
+        for entry in all_builtin_heroes() {
+            key_to_id.entry(entry.internal_key).or_insert(entry.hero_id);
+            id_to_key.entry(entry.hero_id).or_insert(entry.internal_key);
+            id_to_display_name
+                .entry(entry.hero_id)
+                .or_insert_with(|| entry.display_name.to_string());
 
-            name_to_id.insert(entry.internal_key.to_string(), entry.hero_id);
+            name_to_id
+                .entry(entry.internal_key.to_string())
+                .or_insert(entry.hero_id);
             let normalized_display = normalize_name(entry.display_name);
             if !normalized_display.is_empty() {
-                name_to_id.insert(normalized_display, entry.hero_id);
+                name_to_id
+                    .entry(normalized_display)
+                    .or_insert(entry.hero_id);
             }
         }
 
@@ -548,7 +575,17 @@ impl HeroResolver {
                 continue;
             }
 
-            self.name_to_id.entry(normalized_value).or_insert(hero_id);
+            // External locale files merge on top of the built-in fallback table
+            // so localized playable-Hero names and updated official names
+            // override pre-seeded entries, while preventing Hero Labs entries
+            // from shadowing any playable Hero mapping.
+            let existing_is_playable = self
+                .name_to_id
+                .get(&normalized_value)
+                .is_some_and(|&existing_id| is_playable_hero_id(existing_id));
+            if is_playable_hero_id(hero_id) || !existing_is_playable {
+                self.name_to_id.insert(normalized_value, hero_id);
+            }
 
             if is_english_file {
                 let cleaned_display = clean_display_name(&raw_value);
@@ -561,10 +598,10 @@ impl HeroResolver {
         Ok(())
     }
 
-    /// Matches a KeyValues localization token key against known internal `hero_*`
-    /// keys (handling optional `#` prefix, Valve `:n` noun suffix, and
-    /// `Steam_RP_` prefix while ignoring `[english]` reference keys and non-name
-    /// keys like `hero_atlas_search` or `hero_atlas_bio`).
+    /// Matches a KeyValues localization token key against canonical internal
+    /// `hero_*` keys (handling optional `#` prefix and Valve `:n` noun suffix
+    /// while ignoring `[english]` reference keys, Rich Presence `Steam_RP_*`
+    /// tokens, and non-name keys like `hero_atlas_search` or `hero_atlas_bio`).
     fn lookup_localization_key(&self, raw_key: &str) -> Option<u32> {
         let trimmed = raw_key.trim();
         if trimmed.is_empty() || trimmed.starts_with('[') {
@@ -576,29 +613,8 @@ impl HeroResolver {
 
     fn lookup_internal_key(&self, lowered_key: &str) -> Option<u32> {
         let stripped = lowered_key.strip_prefix('#').unwrap_or(lowered_key);
-
-        if let Some(&id) = self.key_to_id.get(stripped) {
-            return Some(id);
-        }
-
-        if let Some(without_noun) = stripped.strip_suffix(":n")
-            && let Some(&id) = self.key_to_id.get(without_noun)
-        {
-            return Some(id);
-        }
-
-        if let Some(without_rp) = stripped.strip_prefix("steam_rp_") {
-            if let Some(&id) = self.key_to_id.get(without_rp) {
-                return Some(id);
-            }
-            if let Some(without_noun) = without_rp.strip_suffix(":n")
-                && let Some(&id) = self.key_to_id.get(without_noun)
-            {
-                return Some(id);
-            }
-        }
-
-        None
+        let canonical = stripped.strip_suffix(":n").unwrap_or(stripped);
+        self.key_to_id.get(canonical).copied()
     }
 }
 
@@ -638,9 +654,30 @@ fn is_hero_names_file(path: &Path) -> bool {
         && lower.len() > HERO_NAMES_FILE_PREFIX.len() + ".txt".len()
 }
 
-/// Normalizes a Hero display name or internal key for case-, whitespace-, and
-/// invisible-character-insensitive lookup.
+/// Normalizes a Hero display name or internal key for case-, whitespace-,
+/// invisible-character-, and combining-mark-consistent lookup.
 fn normalize_name(input: &str) -> String {
+    let cleaned = clean_display_name(input);
+    let mut out = String::with_capacity(cleaned.len());
+
+    for ch in cleaned.chars() {
+        if matches!(ch, '\u{0300}'..='\u{036F}')
+            && let Some(prev) = out.chars().next_back()
+            && let Some(composed) = compose_combining_mark(prev, ch)
+        {
+            out.pop();
+            out.push(composed);
+            continue;
+        }
+
+        push_case_folded(&mut out, ch);
+    }
+
+    out
+}
+
+/// Cleans a canonical display name while preserving its original letter casing.
+fn clean_display_name(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut pending_space = false;
 
@@ -662,40 +699,109 @@ fn normalize_name(input: &str) -> String {
             out.push(' ');
         }
         pending_space = false;
-
-        for lower in ch.to_lowercase() {
-            out.push(lower);
-        }
+        out.push(ch);
     }
 
     out
 }
 
-/// Cleans a canonical display name while preserving its original letter casing.
-fn clean_display_name(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut pending_space = false;
-
-    for ch in input.chars() {
-        if is_zero_width_or_format(ch) {
-            continue;
+/// Applies Unicode case-folding for a single character without external crates.
+fn push_case_folded(out: &mut String, ch: char) {
+    match ch {
+        // Greek final sigma folds to medial sigma per Unicode CaseFolding.
+        'ς' => out.push('σ'),
+        // German sharp S (lowercase and capital) folds to "ss".
+        'ß' | 'ẞ' => out.push_str("ss"),
+        // Turkish capital dotted I folds to ASCII 'i' without a stray U+0307.
+        'İ' => out.push('i'),
+        _ => {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
         }
-        if ch.is_whitespace() {
-            pending_space = true;
-            continue;
-        }
-        if ch.is_control() {
-            continue;
-        }
-
-        if pending_space && !out.is_empty() {
-            out.push(' ');
-        }
-        pending_space = false;
-        out.push(ch);
     }
+}
 
-    out
+/// Composes common lowercase base letters with Unicode combining diacritical
+/// marks so decomposed (NFD) and precomposed (NFC) strings normalize identically.
+fn compose_combining_mark(base: char, mark: char) -> Option<char> {
+    let composed = match (base, mark) {
+        // Combining grave accent (U+0300)
+        ('a', '\u{0300}') => 'à',
+        ('e', '\u{0300}') => 'è',
+        ('i', '\u{0300}') => 'ì',
+        ('o', '\u{0300}') => 'ò',
+        ('u', '\u{0300}') => 'ù',
+        // Combining acute accent / Greek tonos (U+0301)
+        ('a', '\u{0301}') => 'á',
+        ('e', '\u{0301}') => 'é',
+        ('i', '\u{0301}') => 'í',
+        ('o', '\u{0301}') => 'ó',
+        ('u', '\u{0301}') => 'ú',
+        ('y', '\u{0301}') => 'ý',
+        ('c', '\u{0301}') => 'ć',
+        ('n', '\u{0301}') => 'ń',
+        ('s', '\u{0301}') => 'ś',
+        ('z', '\u{0301}') => 'ź',
+        ('α', '\u{0301}') => 'ά',
+        ('ε', '\u{0301}') => 'έ',
+        ('η', '\u{0301}') => 'ή',
+        ('ι', '\u{0301}') => 'ί',
+        ('ο', '\u{0301}') => 'ό',
+        ('υ', '\u{0301}') => 'ύ',
+        ('ω', '\u{0301}') => 'ώ',
+        // Combining circumflex accent (U+0302)
+        ('a', '\u{0302}') => 'â',
+        ('e', '\u{0302}') => 'ê',
+        ('i', '\u{0302}') => 'î',
+        ('o', '\u{0302}') => 'ô',
+        ('u', '\u{0302}') => 'û',
+        // Combining tilde (U+0303)
+        ('a', '\u{0303}') => 'ã',
+        ('n', '\u{0303}') => 'ñ',
+        ('o', '\u{0303}') => 'õ',
+        // Combining macron (U+0304)
+        ('a', '\u{0304}') => 'ā',
+        ('e', '\u{0304}') => 'ē',
+        ('i', '\u{0304}') => 'ī',
+        ('o', '\u{0304}') => 'ō',
+        ('u', '\u{0304}') => 'ū',
+        // Combining breve (U+0306)
+        ('a', '\u{0306}') => 'ă',
+        ('g', '\u{0306}') => 'ğ',
+        ('и', '\u{0306}') => 'й',
+        // Combining dot above (U+0307)
+        ('i', '\u{0307}') => 'i',
+        ('z', '\u{0307}') => 'ż',
+        // Combining diaeresis (U+0308)
+        ('a', '\u{0308}') => 'ä',
+        ('e', '\u{0308}') => 'ë',
+        ('i', '\u{0308}') => 'ï',
+        ('o', '\u{0308}') => 'ö',
+        ('u', '\u{0308}') => 'ü',
+        ('y', '\u{0308}') => 'ÿ',
+        ('е', '\u{0308}') => 'ё',
+        ('і', '\u{0308}') => 'ї',
+        ('ι', '\u{0308}') => 'ϊ',
+        ('υ', '\u{0308}') => 'ϋ',
+        // Combining ring above (U+030A)
+        ('a', '\u{030A}') => 'å',
+        ('u', '\u{030A}') => 'ů',
+        // Combining caron (U+030C)
+        ('c', '\u{030C}') => 'č',
+        ('d', '\u{030C}') => 'ď',
+        ('e', '\u{030C}') => 'ě',
+        ('n', '\u{030C}') => 'ň',
+        ('r', '\u{030C}') => 'ř',
+        ('s', '\u{030C}') => 'š',
+        ('t', '\u{030C}') => 'ť',
+        ('z', '\u{030C}') => 'ž',
+        // Combining cedilla (U+0327)
+        ('c', '\u{0327}') => 'ç',
+        ('s', '\u{0327}') => 'ş',
+        _ => return None,
+    };
+    Some(composed)
 }
 
 fn is_zero_width_or_format(ch: char) -> bool {
@@ -793,7 +899,7 @@ fn parse_keyvalues(src: &str) -> Result<ParsedKeyValues, LocalizationError> {
     parser.expect_byte(b'{')?;
 
     let mut doc = ParsedKeyValues::default();
-    parser.parse_block_into(&mut doc, 0)?;
+    parser.parse_block(Some(&mut doc), false, 0)?;
     parser.skip_ws_and_comments();
 
     if parser.peek().is_some() {
@@ -988,9 +1094,17 @@ impl<'a> KvParser<'a> {
         Err(self.err("unterminated quoted string"))
     }
 
-    fn parse_block_into(
+    /// Walks a KeyValues `{ ... }` block.
+    ///
+    /// When `doc` is `Some` and `in_tokens` is `false` (root `"lang"` block),
+    /// only `"Language"` is captured and only direct `"Tokens"` sub-blocks are
+    /// traversed with `in_tokens = true`; all other root-level keys and
+    /// sub-blocks are ignored. When `doc` is `None`, the block is validated and
+    /// skipped.
+    fn parse_block(
         &mut self,
-        doc: &mut ParsedKeyValues,
+        mut doc: Option<&mut ParsedKeyValues>,
+        in_tokens: bool,
         depth: usize,
     ) -> Result<(), LocalizationError> {
         if depth > MAX_KV_BLOCK_DEPTH {
@@ -1013,48 +1127,21 @@ impl<'a> KvParser<'a> {
 
             if self.peek() == Some(b'{') {
                 self.advance(1);
-                if key.eq_ignore_ascii_case("Tokens") {
-                    self.parse_block_into(doc, depth + 1)?;
+                if !in_tokens && key.eq_ignore_ascii_case("Tokens") {
+                    self.parse_block(doc.as_deref_mut(), true, depth + 1)?;
                 } else {
-                    self.skip_block(depth + 1)?;
+                    self.parse_block(None, false, depth + 1)?;
                 }
             } else {
                 let value = self.read_string()?;
                 self.skip_optional_conditional_tag();
-                if key.eq_ignore_ascii_case("Language") && doc.language.is_none() {
-                    doc.language = Some(value);
-                } else {
-                    doc.tokens.push((key, value));
+                if let Some(doc) = doc.as_deref_mut() {
+                    if in_tokens {
+                        doc.tokens.push((key, value));
+                    } else if key.eq_ignore_ascii_case("Language") && doc.language.is_none() {
+                        doc.language = Some(value);
+                    }
                 }
-            }
-        }
-    }
-
-    fn skip_block(&mut self, depth: usize) -> Result<(), LocalizationError> {
-        if depth > MAX_KV_BLOCK_DEPTH {
-            return Err(self.err("maximum KeyValues nesting depth exceeded"));
-        }
-
-        loop {
-            self.skip_ws_and_comments();
-            match self.peek() {
-                Some(b'}') => {
-                    self.advance(1);
-                    return Ok(());
-                }
-                None => return Err(self.err("unterminated nested KeyValues block")),
-                _ => {}
-            }
-
-            let _key = self.read_string()?;
-            self.skip_ws_and_comments();
-
-            if self.peek() == Some(b'{') {
-                self.advance(1);
-                self.skip_block(depth + 1)?;
-            } else {
-                let _value = self.read_string()?;
-                self.skip_optional_conditional_tag();
             }
         }
     }
@@ -1261,7 +1348,7 @@ mod tests {
         let mut seen_ids = HashSet::new();
         let mut seen_keys = HashSet::new();
         let mut seen_names = HashSet::new();
-        for entry in BUILTIN_HEROES {
+        for entry in all_builtin_heroes() {
             assert!(
                 seen_ids.insert(entry.hero_id),
                 "duplicate hero_id {}",
@@ -1529,5 +1616,205 @@ mod tests {
         let resolver = HeroResolver::from_deadlock_dir(Some(&loc_dir));
         assert_eq!(resolver.loaded_locale_files(), 1);
         assert_eq!(resolver.resolve_name("에이브람스"), Some(6));
+    }
+
+    #[test]
+    fn external_locale_overrides_builtin_fallback_and_blocks_hero_labs_shadowing() {
+        let dir = tempdir().expect("tempdir");
+        let loc_dir = create_localization_dir(dir.path());
+
+        // Built-in fallback maps "Fortuna" -> Hero Labs 75 and "Abrams" -> playable 6.
+        let baseline = HeroResolver::with_builtin_fallback();
+        assert_eq!(baseline.resolve_name("Fortuna"), Some(75));
+        assert_eq!(baseline.resolve_name("Abrams"), Some(6));
+
+        // 1. External English file overrides a built-in name mapping (e.g. an
+        //    official Hero rename) and updates canonical display_name.
+        let english_kv = r#"
+"lang"
+{
+    "Language"  "English"
+    "Tokens"
+    {
+        "hero_atlas"    "Abrams"
+        "hero_astro"    "Fortuna"
+        "hero_inferno"  "Abrams"
+    }
+}
+"#;
+        fs::write(
+            loc_dir.join("citadel_gc_hero_names_english.txt"),
+            english_kv.as_bytes(),
+        )
+        .expect("write english");
+
+        // 2. Subsequent locale file tries to map Hero Labs entries onto playable
+        //    Hero names ("Fortuna" -> hero_fortuna 75, "Haze" -> hero_opera 82).
+        //    Neither may shadow a playable Hero or locale override.
+        let z_locale_kv = r#"
+"lang"
+{
+    "Language"  "Spanish"
+    "Tokens"
+    {
+        "hero_fortuna"  "Fortuna"
+        "hero_opera"    "Haze"
+    }
+}
+"#;
+        fs::write(
+            loc_dir.join("citadel_gc_hero_names_spanish.txt"),
+            z_locale_kv.as_bytes(),
+        )
+        .expect("write spanish");
+
+        let resolver = HeroResolver::from_deadlock_dir(Some(dir.path()));
+        assert_eq!(resolver.loaded_locale_files(), 2);
+
+        // External playable Hero overrides built-in Hero Labs entry ("Fortuna": 75 -> 14)
+        // and survives a later Hero Labs entry with the same name.
+        assert_eq!(resolver.resolve_name("Fortuna"), Some(14));
+        assert_eq!(resolver.display_name(14), Some("Fortuna"));
+
+        // External playable Hero overrides built-in playable entry ("Abrams": 6 -> 1).
+        assert_eq!(resolver.resolve_name("Abrams"), Some(1));
+        assert_eq!(resolver.display_name(1), Some("Abrams"));
+
+        // Hero Labs entry cannot shadow built-in playable Hero "Haze" (13).
+        assert_eq!(resolver.resolve_name("Haze"), Some(13));
+    }
+
+    #[test]
+    fn rich_presence_tokens_do_not_clobber_display_name() {
+        let dir = tempdir().expect("tempdir");
+        let loc_dir = create_localization_dir(dir.path());
+
+        let english_kv = r##"
+"lang"
+{
+    "Language"  "English"
+    "Tokens"
+    {
+        "hero_atlas"            "Abrams"
+        "Steam_RP_hero_atlas"   "Playing as Abrams"
+        "Steam_RP_hero_ghost:n" "In Match: Lady Geist"
+        "#Steam_RP_hero_haze"   "Sneaking as Haze"
+    }
+}
+"##;
+        fs::write(
+            loc_dir.join("citadel_gc_hero_names_english.txt"),
+            english_kv.as_bytes(),
+        )
+        .expect("write english");
+
+        let resolver = HeroResolver::from_deadlock_dir(Some(dir.path()));
+        assert_eq!(resolver.loaded_locale_files(), 1);
+
+        // Canonical display names remain untouched by Steam_RP_* tokens.
+        assert_eq!(resolver.display_name(6), Some("Abrams"));
+        assert_eq!(resolver.display_name(4), Some("Lady Geist"));
+        assert_eq!(resolver.display_name(13), Some("Haze"));
+
+        // Rich Presence strings are not indexed as Hero names.
+        assert_eq!(resolver.resolve_name("Playing as Abrams"), None);
+        assert_eq!(resolver.resolve_name("In Match: Lady Geist"), None);
+        assert_eq!(resolver.resolve_name("Sneaking as Haze"), None);
+        assert_eq!(resolver.resolve_name("Steam_RP_hero_atlas"), None);
+    }
+
+    #[test]
+    fn keyvalues_ignores_stray_root_keys_outside_tokens() {
+        let kv = r#"
+"lang"
+{
+    "Language"      "English"
+    "hero_atlas"    "StrayRootAbrams"
+    "hero_ghost"    "StrayRootGeist"
+    "Metadata"
+    {
+        "hero_haze" "NestedMetadataHaze"
+        "Tokens"
+        {
+            "hero_bebop" "NestedTokensBebop"
+        }
+    }
+    "Tokens"
+    {
+        "hero_atlas"    "Abrams"
+        "hero_inferno"  "Infernus"
+    }
+}
+"#;
+
+        let doc = parse_keyvalues(kv).expect("parse kv");
+        assert_eq!(doc.language.as_deref(), Some("English"));
+        assert_eq!(
+            doc.tokens,
+            vec![
+                ("hero_atlas".to_string(), "Abrams".to_string()),
+                ("hero_inferno".to_string(), "Infernus".to_string()),
+            ]
+        );
+
+        let dir = tempdir().expect("tempdir");
+        let loc_dir = create_localization_dir(dir.path());
+        fs::write(
+            loc_dir.join("citadel_gc_hero_names_english.txt"),
+            kv.as_bytes(),
+        )
+        .expect("write english");
+
+        let resolver = HeroResolver::from_deadlock_dir(Some(dir.path()));
+        assert_eq!(resolver.resolve_name("StrayRootAbrams"), None);
+        assert_eq!(resolver.resolve_name("StrayRootGeist"), None);
+        assert_eq!(resolver.resolve_name("NestedMetadataHaze"), None);
+        assert_eq!(resolver.resolve_name("NestedTokensBebop"), None);
+        assert_eq!(resolver.display_name(6), Some("Abrams"));
+        assert_eq!(resolver.display_name(4), Some("Lady Geist"));
+    }
+
+    #[test]
+    fn unicode_case_folding_and_combining_marks_normalize_consistently() {
+        // Greek final sigma (ς) folds identically to medial sigma (σ) and uppercase (Σ).
+        assert_eq!(normalize_name("Άβραμς"), normalize_name("ΆΒΡΑΜΣ"));
+        assert_eq!(normalize_name("Άβραμς"), normalize_name("άβραμσ"));
+        // Decomposed NFD Greek tonos matches precomposed NFC.
+        assert_eq!(normalize_name("Α\u{0301}βραμς"), normalize_name("ΆΒΡΑΜΣ"));
+
+        // Decomposed NFD Latin accents match precomposed NFC across cases.
+        assert_eq!(normalize_name("Abra\u{0301}ms"), normalize_name("Abráms"));
+        assert_eq!(normalize_name("ABRA\u{0301}MS"), normalize_name("ABRÁMS"));
+
+        // German sharp S (ß / ẞ) folds to "ss", Turkish İ folds cleanly to "i".
+        assert_eq!(normalize_name("Groß"), normalize_name("GROSS"));
+        assert_eq!(normalize_name("Groẞ"), normalize_name("gross"));
+        assert_eq!(normalize_name("İnfernus"), normalize_name("infernus"));
+
+        // End-to-end locale lookup with Greek final sigma & NFD combining marks.
+        let dir = tempdir().expect("tempdir");
+        let loc_dir = create_localization_dir(dir.path());
+        let greek_kv = r#"
+"lang"
+{
+    "Language"  "Greek"
+    "Tokens"
+    {
+        "hero_atlas"    "Άβραμς"
+        "hero_inferno"  "Ινφέρνους"
+    }
+}
+"#;
+        fs::write(
+            loc_dir.join("citadel_gc_hero_names_greek.txt"),
+            greek_kv.as_bytes(),
+        )
+        .expect("write greek");
+
+        let resolver = HeroResolver::from_deadlock_dir(Some(dir.path()));
+        assert_eq!(resolver.resolve_name("Άβραμς"), Some(6));
+        assert_eq!(resolver.resolve_name("ΆΒΡΑΜΣ"), Some(6));
+        assert_eq!(resolver.resolve_name("Α\u{0301}βραμσ"), Some(6));
+        assert_eq!(resolver.resolve_name("ΙΝΦΈΡΝΟΥΣ"), Some(1));
     }
 }
