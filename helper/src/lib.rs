@@ -15,3 +15,4 @@
 //!   - `bridge`: Localhost (`127.0.0.1`) HTTP bridge server for Panorama UI.
 
 pub mod config;
+pub mod damage;
