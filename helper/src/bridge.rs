@@ -23,9 +23,6 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// Default localhost port for the Panorama HTTP bridge.
-pub const DEFAULT_BRIDGE_PORT: u16 = 18791;
-
 /// Number of top-bar Hero portrait slots in a Deadlock match (6 per team).
 pub const SLOT_COUNT: usize = 12;
 
@@ -341,15 +338,82 @@ impl ConnectionQueue {
     }
 }
 
-/// Strict loopback-only (`127.0.0.1`) HTTP bridge server for Panorama UI.
-///
-/// Dropping [`BridgeServer`] or calling [`BridgeServer::shutdown`] stops the
-/// accept thread and worker pool cleanly without hanging or leaking sockets.
-pub struct BridgeServer {
+struct WorkerPoolGuard<'a> {
+    queue: &'a ConnectionQueue,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl<'a> WorkerPoolGuard<'a> {
+    fn new(queue: &'a ConnectionQueue, capacity: usize) -> Self {
+        Self {
+            queue,
+            threads: Vec::with_capacity(capacity),
+        }
+    }
+
+    fn push(&mut self, handle: JoinHandle<()>) {
+        self.threads.push(handle);
+    }
+
+    fn disarm(mut self) -> Vec<JoinHandle<()>> {
+        std::mem::take(&mut self.threads)
+    }
+}
+
+impl Drop for WorkerPoolGuard<'_> {
+    fn drop(&mut self) {
+        if !self.threads.is_empty() {
+            self.queue.close();
+            for handle in self.threads.drain(..) {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+/// Cloneable handle that triggers a clean shutdown of a running [`BridgeServer`]
+/// without owning it (for example from a Ctrl-C or window-close handler).
+#[derive(Clone)]
+pub struct ShutdownHandle {
     local_addr: SocketAddr,
-    state: Arc<BridgeState>,
     shutdown: Arc<AtomicBool>,
     queue: Arc<ConnectionQueue>,
+}
+
+impl ShutdownHandle {
+    /// Signals the associated [`BridgeServer`] to stop accepting connections and
+    /// exit its background threads. Safe to call multiple times from any thread.
+    pub fn shutdown(&self) {
+        let already_shutdown = self.shutdown.swap(true, Ordering::AcqRel);
+        self.queue.close();
+        if !already_shutdown {
+            // Wake the blocking `TcpListener::accept` immediately with a local connection.
+            let _ = TcpStream::connect_timeout(&self.local_addr, SHUTDOWN_WAKE_TIMEOUT);
+        }
+    }
+
+    /// Returns `true` if shutdown has already been triggered.
+    pub fn is_shutdown(&self) -> bool {
+        self.shutdown.load(Ordering::Acquire)
+    }
+}
+
+impl std::fmt::Debug for ShutdownHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShutdownHandle")
+            .field("local_addr", &self.local_addr)
+            .field("is_shutdown", &self.is_shutdown())
+            .finish()
+    }
+}
+
+/// Strict loopback-only (`127.0.0.1`) HTTP bridge server for Panorama UI.
+///
+/// Dropping [`BridgeServer`], calling [`BridgeServer::shutdown`], or triggering
+/// a cloned [`ShutdownHandle`] stops the accept thread and worker pool cleanly
+/// without hanging or leaking sockets.
+pub struct BridgeServer {
+    shutdown_handle: ShutdownHandle,
     accept_thread: Option<JoinHandle<()>>,
     worker_threads: Vec<JoinHandle<()>>,
 }
@@ -366,53 +430,39 @@ impl BridgeServer {
         let shutdown = Arc::new(AtomicBool::new(false));
         let queue = Arc::new(ConnectionQueue::new());
 
-        let mut worker_threads = Vec::with_capacity(WORKER_THREADS);
+        let mut workers = WorkerPoolGuard::new(&queue, WORKER_THREADS);
         for worker_idx in 0..WORKER_THREADS {
             let worker_queue = Arc::clone(&queue);
             let worker_state = Arc::clone(&state);
-            let spawn_result = thread::Builder::new()
+            let handle = thread::Builder::new()
                 .name(format!("hdi-bridge-worker-{worker_idx}"))
                 .spawn(move || {
                     while let Some(stream) = worker_queue.pop() {
                         handle_connection(stream, &worker_state);
                     }
-                });
-            match spawn_result {
-                Ok(handle) => worker_threads.push(handle),
-                Err(err) => {
-                    queue.close();
-                    for handle in worker_threads {
-                        let _ = handle.join();
-                    }
-                    return Err(err);
-                }
-            }
+                })?;
+            workers.push(handle);
         }
 
         let accept_shutdown = Arc::clone(&shutdown);
         let accept_queue = Arc::clone(&queue);
-        let accept_spawn = thread::Builder::new()
-            .name("hdi-bridge-accept".to_string())
-            .spawn(move || {
-                accept_loop(listener, &accept_shutdown, &accept_queue);
-            });
+        let accept_thread = Some(
+            thread::Builder::new()
+                .name("hdi-bridge-accept".to_string())
+                .spawn(move || {
+                    accept_loop(listener, &accept_shutdown, &accept_queue);
+                })?,
+        );
 
-        let accept_thread = match accept_spawn {
-            Ok(handle) => Some(handle),
-            Err(err) => {
-                queue.close();
-                for handle in worker_threads {
-                    let _ = handle.join();
-                }
-                return Err(err);
-            }
+        let worker_threads = workers.disarm();
+        let shutdown_handle = ShutdownHandle {
+            local_addr,
+            shutdown,
+            queue,
         };
 
         Ok(Self {
-            local_addr,
-            state,
-            shutdown,
-            queue,
+            shutdown_handle,
             accept_thread,
             worker_threads,
         })
@@ -420,17 +470,17 @@ impl BridgeServer {
 
     /// Returns the actual bound loopback socket address (`127.0.0.1:<port>`).
     pub fn local_addr(&self) -> SocketAddr {
-        self.local_addr
+        self.shutdown_handle.local_addr
     }
 
     /// Returns the bound TCP port (useful when started with ephemeral port `0`).
     pub fn port(&self) -> u16 {
-        self.local_addr.port()
+        self.shutdown_handle.local_addr.port()
     }
 
-    /// Returns a reference to the shared [`BridgeState`].
-    pub fn state(&self) -> &Arc<BridgeState> {
-        &self.state
+    /// Returns a cloneable [`ShutdownHandle`] that can stop this server without owning it.
+    pub fn shutdown_handle(&self) -> ShutdownHandle {
+        self.shutdown_handle.clone()
     }
 
     /// Gracefully stops the listener and joins all background threads.
@@ -443,11 +493,7 @@ impl BridgeServer {
             return;
         }
 
-        self.shutdown.store(true, Ordering::Release);
-        self.queue.close();
-
-        // Wake the blocking `TcpListener::accept` immediately with a local connection.
-        let _ = TcpStream::connect_timeout(&self.local_addr, SHUTDOWN_WAKE_TIMEOUT);
+        self.shutdown_handle.shutdown();
 
         if let Some(handle) = self.accept_thread.take() {
             let _ = handle.join();
@@ -615,7 +661,10 @@ fn route_request(request_head: &str, state: &BridgeState) -> &'static [u8] {
 
 fn parse_slot_index(path: &str) -> Option<usize> {
     let raw_slot = path.strip_prefix("/slot/")?;
-    if raw_slot.is_empty() || !raw_slot.bytes().all(|b| b.is_ascii_digit()) {
+    if raw_slot.is_empty()
+        || (raw_slot.len() > 1 && raw_slot.starts_with('0'))
+        || !raw_slot.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     let slot = raw_slot.parse::<usize>().ok()?;
@@ -648,7 +697,8 @@ fn parse_heartbeat_query(query: &str, received_at: Instant) -> Heartbeat {
                 heroes = parse_heroes_csv(raw_value);
             }
             "dead" => {
-                dead_mask = percent_decode(raw_value).trim().parse::<u16>().unwrap_or(0);
+                dead_mask =
+                    percent_decode(raw_value).trim().parse::<u16>().unwrap_or(0) & SLOT_MASK_ALL;
             }
             "t" => {
                 seq = percent_decode(raw_value).trim().parse::<u64>().unwrap_or(0);
@@ -1087,5 +1137,126 @@ mod tests {
 
         // Rely on Drop for cleanup to verify Drop shuts down cleanly too.
         drop(server);
+    }
+
+    #[test]
+    fn heartbeat_masks_dead_mask_to_twelve_bits() {
+        let state = Arc::new(BridgeState::new());
+        let server = BridgeServer::bind(0, Arc::clone(&state)).expect("bind bridge");
+
+        let resp_all = http_get(
+            server.local_addr(),
+            "/heartbeat?clock=1:00&slots=12&dead=65535&t=1",
+        );
+        assert_eq!(resp_all.status_code(), 200);
+        assert_eq!(
+            state
+                .latest_heartbeat()
+                .expect("all-bits heartbeat")
+                .dead_mask,
+            SLOT_MASK_ALL
+        );
+
+        // Bit 12 (4096) alone must be masked off cleanly to 0.
+        let resp_high_only = http_get(
+            server.local_addr(),
+            "/heartbeat?clock=1:01&slots=12&dead=4096&t=2",
+        );
+        assert_eq!(resp_high_only.status_code(), 200);
+        assert_eq!(
+            state
+                .latest_heartbeat()
+                .expect("high-bit-only heartbeat")
+                .dead_mask,
+            0
+        );
+
+        // 0xF005 (61445) keeps only the low 12 bits (0x0005).
+        let resp_mixed = http_get(
+            server.local_addr(),
+            "/heartbeat?clock=1:02&slots=12&dead=61445&t=3",
+        );
+        assert_eq!(resp_mixed.status_code(), 200);
+        assert_eq!(
+            state.latest_heartbeat().expect("mixed heartbeat").dead_mask,
+            0x0005
+        );
+
+        server.shutdown();
+    }
+
+    #[test]
+    fn leading_zero_slot_paths_return_404() {
+        let state = Arc::new(BridgeState::new());
+        state.set_active_mask(SLOT_MASK_ALL);
+        let server = BridgeServer::bind(0, Arc::clone(&state)).expect("bind bridge");
+
+        for canonical in ["/slot/0", "/slot/1", "/slot/10", "/slot/11"] {
+            let resp = http_get(server.local_addr(), canonical);
+            assert_eq!(
+                resp.status_code(),
+                200,
+                "canonical path '{canonical}' should return 200"
+            );
+        }
+
+        for non_canonical in [
+            "/slot/00",
+            "/slot/01",
+            "/slot/00?t=1",
+            "/slot/01?t=2",
+            "/slot/001",
+            "/slot/010",
+            "/slot/011",
+        ] {
+            let resp = http_get(server.local_addr(), non_canonical);
+            assert_eq!(
+                resp.status_code(),
+                404,
+                "leading-zero path '{non_canonical}' should return 404"
+            );
+            assert_eq!(resp.header("cache-control"), Some("no-store"));
+            assert!(resp.body.is_empty());
+        }
+
+        server.shutdown();
+    }
+
+    #[test]
+    fn shutdown_handle_stops_server_cleanly() {
+        let state = Arc::new(BridgeState::new());
+        state.set_slot_active(0, true);
+        let server = BridgeServer::bind(0, Arc::clone(&state)).expect("bind bridge");
+        let addr = server.local_addr();
+        let handle = server.shutdown_handle();
+        let handle_clone = handle.clone();
+
+        assert!(!handle.is_shutdown());
+        assert_eq!(http_get(addr, "/slot/0?t=1").status_code(), 200);
+
+        let trigger = thread::spawn(move || {
+            handle_clone.shutdown();
+        });
+        trigger.join().expect("shutdown trigger thread");
+        assert!(handle.is_shutdown());
+
+        // Calling shutdown repeatedly via the handle is safe and idempotent.
+        handle.shutdown();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while TcpStream::connect_timeout(&addr, Duration::from_millis(50)).is_ok() {
+            assert!(
+                Instant::now() < deadline,
+                "server should stop accepting connections after handle.shutdown()"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let teardown_start = Instant::now();
+        server.shutdown();
+        assert!(
+            teardown_start.elapsed() < Duration::from_secs(2),
+            "subsequent server.shutdown() should complete promptly"
+        );
     }
 }
