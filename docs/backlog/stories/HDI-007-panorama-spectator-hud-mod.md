@@ -3,7 +3,7 @@ id: HDI-007
 title: "Spectator-Only Panorama Top-Bar Highlight Mod (mod/panorama/)"
 type: story
 epic: EPIC-03
-status: todo
+status: done
 verification_tier: tier-2
 branch: "feat/HDI-007-panorama-spectator-hud-mod"
 blocked_by:

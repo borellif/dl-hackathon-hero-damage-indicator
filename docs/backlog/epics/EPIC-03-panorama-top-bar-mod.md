@@ -2,7 +2,7 @@
 id: EPIC-03
 title: "Panorama Top-Bar In-Game Mod"
 type: epic
-status: todo
+status: done
 stories:
   - HDI-007
 ---
