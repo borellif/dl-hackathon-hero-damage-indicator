@@ -3,7 +3,7 @@ id: HDI-003
 title: "Pure Highlight Engine State Machine (helper/src/engine.rs)"
 type: story
 epic: EPIC-02
-status: todo
+status: done
 verification_tier: tier-1
 branch: feat/HDI-003-highlight-engine
 blocked_by: [HDI-001]

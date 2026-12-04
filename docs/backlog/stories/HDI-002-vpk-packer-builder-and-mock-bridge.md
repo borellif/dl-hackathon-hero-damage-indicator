@@ -3,7 +3,7 @@ id: HDI-002
 title: "Python VPK v2 Packer, Panorama Compiler Script & Mock Bridge Tool"
 type: story
 epic: EPIC-01
-status: todo
+status: done
 verification_tier: tier-1
 branch: feat/HDI-002-vpk-packer-builder-mock-bridge
 blocked_by: [HDI-001]

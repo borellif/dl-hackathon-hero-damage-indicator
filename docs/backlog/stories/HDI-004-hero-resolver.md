@@ -3,7 +3,7 @@ id: HDI-004
 title: "Multi-Locale Hero Resolver (helper/src/heroes.rs)"
 type: story
 epic: EPIC-02
-status: todo
+status: done
 verification_tier: tier-1
 branch: feat/HDI-004-hero-resolver
 blocked_by: [HDI-001]

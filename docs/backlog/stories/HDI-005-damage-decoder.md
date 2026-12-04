@@ -3,7 +3,7 @@ id: HDI-005
 title: "Haste Hero Damage Decoder & Pause-Accurate Clock (helper/src/damage.rs)"
 type: story
 epic: EPIC-02
-status: todo
+status: done
 verification_tier: tier-1
 branch: feat/HDI-005-damage-decoder
 blocked_by: [HDI-001]

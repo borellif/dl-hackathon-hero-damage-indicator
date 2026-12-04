@@ -3,7 +3,7 @@ id: HDI-006
 title: "Localhost HTTP Bridge Server (helper/src/bridge.rs)"
 type: story
 epic: EPIC-02
-status: todo
+status: done
 verification_tier: tier-1
 branch: feat/HDI-006-localhost-bridge-server
 blocked_by: [HDI-001]
