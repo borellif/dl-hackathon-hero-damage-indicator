@@ -24,8 +24,9 @@ Produce a complete, implementation-ready planning package for the **Hero Damage 
 - **Repository & Tracker**: Public GitHub repo `borellif/dl-hackathon-hero-damage-indicator`. Local markdown Wayfinder tracker in [TRACKER.md](./TRACKER.md); final backlog in `docs/backlog/`.
 - **Local environment**: Windows + WSL; local Deadlock Steam installation at `C:\Program Files (x86)\Steam\steamapps\common\Deadlock` (`/mnt/c/Program Files (x86)/Steam/steamapps/common/Deadlock`).
 - **Standing workflow constraints**:
-  - Architecture is locked to a VAC-safe **Spectator**-only **In-Game Mod** ([ADR 0001](../adr/0001-spectator-only-in-game-mod.md)); final pure-Panorama vs. helper-bridge design is gated on the two local Windows prototype probes.
-  - Final backlog Stories must support a **dual-agent workflow**: an Implementer agent builds the Story, and a **separate Verifier agent** (fresh context) tests it against the Acceptance Criteria and Test Plan.
+  - Architecture is locked to Option A: VAC-safe **Spectator**-only **In-Game Mod** (thin `hud_spectate_bar.xml` Panorama VPK installed via Deadlock Mod Manager local import + Rust `hdi-helper` app across 6 deep modules; [ADR 0001](../adr/0001-spectator-only-in-game-mod.md)).
+  - **PR & unit-testing rule**: All new code, script, and CI changes must go on feature branches with unit tests wherever possible and open as PRs for user review and merge (Wayfinder planning doc updates commit directly to `main`).
+  - Final backlog Stories must support a **dual-agent workflow**: an Implementer agent builds the Story on a feature branch with unit tests and opens a PR, and a **separate Verifier agent** (fresh context) tests it against the Acceptance Criteria and Test Plan before merge.
 - **Skills to consult**: `grilling`, `domain-modeling`, `codebase-design` (for architecture & Story seams), `research` (for primary-source investigations).
 
 ## Decisions so far
@@ -39,14 +40,11 @@ Produce a complete, implementation-ready planning package for the **Hero Damage 
 - [Local Deadlock Panorama and helper-bridge prototype probe](./tickets/WF-005-local-panorama-bridge-probe.md): Confirmed Option A required (`$.AsyncWebRequest` removed, no native Hero Damage UI state); proved live on build 6895 via `hud_spectate_bar.xml` **Spectator**-only injection, `C:\Reduced_CSDK_13` compile + Python VPK v2 + DMM local import, and zero-cert `Image.SetImage`/`ImageLoaded` two-way localhost bridge (12-slot highlight downlink + `#GameTime` & 12-hero roster uplink).
 - [Portrait highlight visual and UX behavior](./tickets/WF-007-portrait-highlight-ux.md): Vivid flame orange (`#FF5A00`) 4px circular portrait ring (above low-health/fire layers, Hero face uncovered) + orange soul box fill (`.SoulsValueContainer`, letting Kill Streak flames leak below); steady for **1.0s** after last hit (resetting on each hit) with **0.25s** fade-out; triggers on any **Hero Damage** (`>= 1` HP/shield, threshold deferred to post-MVP setting); clears on `.Dead`, replay seek, and replay pause; uncapped in teamfights; active on alive disconnected Heroes, off in pre-game/draft.
 - [Local replay and SourceTV haste hero-damage prototype probe](./tickets/WF-006-local-haste-hero-damage-probe.md): Proved `deadlock-api/deadlock-api` `haste` + updated `valveprotos` on build 6895 (`135966048.dem` 39-min replay parsed in 9.06s; live SourceTV 3s fragments decoded in real time); locked exact Hero-agnostic **Hero Damage** predicate (including shields via new float field 28, Hero-owned summons, and Shiv deferred Hero damage; zero NPC/self/teammate false positives), `m_nHeroID` → Panorama `/heartbeat` roster slot mapping, pause-accurate `#GameTime` sync, and zero-`-condebug` broadcast auto-discovery via `api.deadlock-api.com`.
+- [Project setup, build architecture, and module seams](./tickets/WF-008-project-setup-and-architecture.md): Locked Option A 6-module deep architecture (**Damage Decoder**, **Match Source** with `ReplayFileAdapter` + `LiveSourceTvAdapter`, pure **Highlight Engine**, **Hero Resolver**, **Bridge Server**, **Panorama Top-Bar Renderer** at 100ms poll / 250ms heartbeat), `Config` struct (`min_damage`, `hold_ms`, `sync_offset_ms`, `port`), repo layout with `docs/screenshots/`, WSL-native Rust + GitHub Actions `windows-latest` `.exe` + `tools/build_vpk.py` DMM local import, transparent zero-terminal **Caster** UX, and feature-branch PR + unit-test rule; graduated Test Plan, Showcase Plan, and Backlog tickets.
 
 ## Not yet specified
 
-<!-- In-scope fog of war toward the destination; graduates into tickets after project architecture locks -->
-
-- **Test Plan & Dual-Agent Verification Protocol**: Deterministic replay/sandbox scenarios on the local Windows Deadlock client, automated unit/build test harness, and the concrete handoff/verification protocol between Implementer and separate Verifier agents.
-- **Hackathon Sharing & Showcase Plan**: Public GitHub repo (`borellif`) structure, demo visuals (screenshots/GIFs/clips), mod description, and reviewer walkthrough.
-- **Agent-Ready JIRA Backlog (`docs/backlog/`)**: Epics, Spikes, and single-session testable Stories tailored to the locked architecture.
+<!-- All in-scope items have graduated into concrete tickets! -->
 
 ## Out of scope
 
