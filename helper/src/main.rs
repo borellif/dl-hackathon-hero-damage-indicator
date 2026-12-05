@@ -84,7 +84,7 @@ struct SyncSession {
     engine: HighlightEngine,
     resolver: HeroResolver,
     source: Option<Box<dyn MatchSource>>,
-    sync_offset_sec: f32,
+    auto_detach_live_on_stale: bool,
     last_heartbeat_count: u64,
     last_heartbeat_wall_ms: Option<u64>,
     last_queried_sec: Option<f32>,
@@ -97,7 +97,7 @@ impl SyncSession {
             engine: HighlightEngine::new(config),
             resolver,
             source,
-            sync_offset_sec: config.sync_offset_ms as f32 / 1000.0,
+            auto_detach_live_on_stale: config.broadcast.is_none(),
             last_heartbeat_count: 0,
             last_heartbeat_wall_ms: None,
             last_queried_sec: None,
@@ -162,7 +162,7 @@ impl SyncSession {
                     .source
                     .as_deref()
                     .is_some_and(|src| src.metadata().kind == SourceKind::LiveSourceTv);
-                if is_live {
+                if is_live && self.auto_detach_live_on_stale {
                     self.detach_source();
                     stale_detached_live = true;
                 } else {
@@ -186,15 +186,11 @@ impl SyncSession {
         if let Some(source) = self.source.as_deref()
             && let Some(curr_sec) = self.engine.effective_game_time_sec(wall_time_ms)
         {
-            // When sync_offset_ms < 0, look ahead by |sync_offset_sec| so the engine
-            // receives events in time to trigger highlights early.
-            let lookahead_sec = (-self.sync_offset_sec).max(0.0);
-            let query_end = curr_sec + lookahead_sec;
             let is_live = source.metadata().kind == SourceKind::LiveSourceTv;
 
             let window = match self.last_queried_sec {
-                None => Some((query_end - INITIAL_WINDOW_EPSILON_SEC, query_end)),
-                Some(prev_sec) if query_end > prev_sec => Some((prev_sec, query_end)),
+                None => Some((curr_sec - INITIAL_WINDOW_EPSILON_SEC, curr_sec)),
+                Some(prev_sec) if curr_sec > prev_sec => Some((prev_sec, curr_sec)),
                 Some(_) => None,
             };
 
@@ -900,5 +896,118 @@ mod tests {
 
         let invalid = LiveSourceTvAdapter::connect(LiveSourceConfig::new("not-a-url", 1.0));
         assert!(invalid.is_err());
+    }
+
+    struct MockLiveSource {
+        events: Arc<std::sync::Mutex<Vec<hdi_helper::engine::HeroDamageEvent>>>,
+        shutdown_called: Arc<AtomicBool>,
+    }
+
+    impl MatchSource for MockLiveSource {
+        fn events_in_window(
+            &self,
+            start_time_sec: f32,
+            end_time_sec: f32,
+        ) -> Vec<hdi_helper::engine::HeroDamageEvent> {
+            self.events
+                .lock()
+                .expect("lock mock live events")
+                .iter()
+                .copied()
+                .filter(|e| e.game_time_sec > start_time_sec && e.game_time_sec <= end_time_sec)
+                .collect()
+        }
+
+        fn status(&self) -> hdi_helper::source::SourceStatus {
+            hdi_helper::source::SourceStatus::Streaming
+        }
+
+        fn metadata(&self) -> hdi_helper::source::SourceMetadata {
+            hdi_helper::source::SourceMetadata {
+                kind: SourceKind::LiveSourceTv,
+                label: "mock-live".to_owned(),
+                path: None,
+                roster: Vec::new(),
+                total_events: 0,
+            }
+        }
+
+        fn shutdown(&mut self) {
+            self.shutdown_called.store(true, Ordering::Release);
+        }
+    }
+
+    #[test]
+    fn live_session_catches_late_fragment_and_detaches_only_auto_on_stale_heartbeat() {
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let shutdown_called = Arc::new(AtomicBool::new(false));
+        let source = MockLiveSource {
+            events: Arc::clone(&events),
+            shutdown_called: Arc::clone(&shutdown_called),
+        };
+
+        // 1. Auto mode (broadcast = None): late-arriving fragment is caught and stale heartbeat detaches.
+        let cfg = Config::default();
+        let mut session = SyncSession::new(
+            &cfg,
+            HeroResolver::with_builtin_fallback(),
+            Some(Box::new(source)),
+        );
+        let bridge_state = Arc::new(BridgeState::new());
+        let server = BridgeServer::bind(0, Arc::clone(&bridge_state)).expect("bind loopback");
+        let port = server.local_addr().port();
+
+        assert_eq!(
+            http_get_status(
+                port,
+                "/heartbeat?clock=1:40&slots=1&heroes=Infernus&dead=0&t=1"
+            ),
+            200
+        );
+        let step1 = session.step(&bridge_state, 0);
+        assert_eq!(step1.active_mask, 0);
+
+        // Fragment arrives 200ms later containing an event at t = 100.05s.
+        events
+            .lock()
+            .expect("lock mock live events")
+            .push(hdi_helper::engine::HeroDamageEvent {
+                game_time_sec: 100.05,
+                victim_hero_id: 1,
+                damage_total: 42.0,
+            });
+        let step2 = session.step(&bridge_state, 200);
+        assert_eq!(
+            step2.active_mask, 1,
+            "late-arriving live fragment event must activate slot 0"
+        );
+
+        // Heartbeat goes stale (>= 5000ms) -> auto-discovered live source detaches cleanly.
+        let stale = session.step(&bridge_state, HEARTBEAT_STALE_MS + 10);
+        assert!(stale.stale_detached_live);
+        assert_eq!(stale.active_mask, 0);
+        assert!(shutdown_called.load(Ordering::Acquire));
+
+        // 2. Explicit --broadcast mode: stale heartbeat clears highlights without detaching source.
+        let shutdown_explicit = Arc::new(AtomicBool::new(false));
+        let source_explicit = MockLiveSource {
+            events: Arc::clone(&events),
+            shutdown_called: Arc::clone(&shutdown_explicit),
+        };
+        let cfg_explicit = Config {
+            broadcast: Some("http://example.invalid/tv/1_2".to_owned()),
+            ..Config::default()
+        };
+        let mut session_explicit = SyncSession::new(
+            &cfg_explicit,
+            HeroResolver::with_builtin_fallback(),
+            Some(Box::new(source_explicit)),
+        );
+        let _ = session_explicit.step(&bridge_state, 0);
+        let stale_explicit = session_explicit.step(&bridge_state, HEARTBEAT_STALE_MS + 10);
+        assert!(!stale_explicit.stale_detached_live);
+        assert!(!shutdown_explicit.load(Ordering::Acquire));
+
+        server.shutdown();
     }
 }
