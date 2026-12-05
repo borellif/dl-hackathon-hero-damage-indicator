@@ -3,7 +3,7 @@ id: HDI-009
 title: "Live SourceTV Auto-Discovery & Rolling Buffer Adapter (helper/src/source/live.rs)"
 type: story
 epic: EPIC-04
-status: todo
+status: done
 verification_tier: tier-1
 branch: "feat/HDI-009-live-sourcetv-adapter"
 blocked_by:
