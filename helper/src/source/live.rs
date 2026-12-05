@@ -28,12 +28,11 @@ use haste::demostream::CmdHeader;
 use haste::entities::{DeltaHeader, Entity};
 use haste::parser::{Context, Parser, ParserError, Visitor};
 use serde::Deserialize;
-use tokio::sync::Notify;
+use tokio::sync::watch;
 use valveprotos::common::EDemoCommands;
 
-use crate::bridge::SLOT_COUNT;
 use crate::damage::{DamageDecoder, DamageDecoderError, TEAM_AMBER, TEAM_SAPPHIRE};
-use crate::engine::HeroDamageEvent;
+use crate::engine::{HeroDamageEvent, SLOT_COUNT};
 use crate::source::replay::rosters_match;
 use crate::source::{MatchSource, SourceKind, SourceMetadata, SourceStatus, from_decoded_event};
 
@@ -819,7 +818,7 @@ pub struct LiveSourceTvAdapter {
     broadcast_url: String,
     shared: Arc<Mutex<LiveSharedState>>,
     stop_flag: Arc<AtomicBool>,
-    cancel_notify: Arc<Notify>,
+    cancel_tx: watch::Sender<bool>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -856,23 +855,16 @@ impl LiveSourceTvAdapter {
             total_events: 0,
         }));
         let stop_flag = Arc::new(AtomicBool::new(false));
-        let cancel_notify = Arc::new(Notify::new());
+        let (cancel_tx, cancel_rx) = watch::channel(false);
 
         let worker_shared = Arc::clone(&shared);
         let worker_stop = Arc::clone(&stop_flag);
-        let worker_cancel = Arc::clone(&cancel_notify);
         let worker_url = broadcast_url.clone();
 
         let worker = thread::Builder::new()
             .name("hdi-sourcetv".to_owned())
             .spawn(move || {
-                run_stream_worker(
-                    worker_url,
-                    config,
-                    worker_shared,
-                    worker_stop,
-                    worker_cancel,
-                );
+                run_stream_worker(worker_url, config, worker_shared, worker_stop, cancel_rx);
             })
             .map_err(|err| LiveSourceError::ThreadSpawn(err.to_string()))?;
 
@@ -881,7 +873,7 @@ impl LiveSourceTvAdapter {
             broadcast_url,
             shared,
             stop_flag,
-            cancel_notify,
+            cancel_tx,
             worker: Some(worker),
         })
     }
@@ -929,14 +921,11 @@ impl MatchSource for LiveSourceTvAdapter {
 
     fn shutdown(&mut self) {
         self.stop_flag.store(true, Ordering::Release);
-        self.cancel_notify.notify_waiters();
+        let _ = self.cancel_tx.send(true);
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
         }
-        if let Ok(mut guard) = self.shared.lock() {
-            guard.status = SourceStatus::Ended;
-            guard.buffer.clear();
-        }
+        finish_and_clear(&self.shared);
     }
 }
 
@@ -952,12 +941,19 @@ fn set_shared_status(shared: &Arc<Mutex<LiveSharedState>>, status: SourceStatus)
     }
 }
 
+fn finish_and_clear(shared: &Arc<Mutex<LiveSharedState>>) {
+    if let Ok(mut guard) = shared.lock() {
+        guard.status = SourceStatus::Ended;
+        guard.buffer.clear();
+    }
+}
+
 fn run_stream_worker(
     broadcast_url: String,
     config: LiveSourceConfig,
     shared: Arc<Mutex<LiveSharedState>>,
     stop_flag: Arc<AtomicBool>,
-    cancel_notify: Arc<Notify>,
+    cancel_rx: watch::Receiver<bool>,
 ) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -978,8 +974,71 @@ fn run_stream_worker(
         config,
         shared,
         stop_flag,
-        cancel_notify,
+        cancel_rx,
     ));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionOutcome {
+    Ended,
+    Cancelled,
+}
+
+async fn wait_for_cancel(cancel_rx: &mut watch::Receiver<bool>) {
+    let _ = cancel_rx.wait_for(|&stopped| stopped).await;
+}
+
+async fn run_stream_session(
+    client: &reqwest::Client,
+    broadcast_url: &str,
+    min_damage: f32,
+    shared: &Arc<Mutex<LiveSharedState>>,
+    stop_flag: &Arc<AtomicBool>,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<SessionOutcome, String> {
+    if *cancel_rx.borrow() || stop_flag.load(Ordering::Acquire) {
+        return Ok(SessionOutcome::Cancelled);
+    }
+
+    let stream = tokio::select! {
+        biased;
+        () = wait_for_cancel(cancel_rx) => return Ok(SessionOutcome::Cancelled),
+        res = BroadcastHttp::start_streaming(client.clone(), broadcast_url.to_owned()) => {
+            res.map_err(|err| format!("SourceTV connection failed: {err}"))?
+        }
+    };
+
+    set_shared_status(shared, SourceStatus::Streaming);
+
+    let visitor =
+        StreamingDamageVisitor::new(min_damage, Arc::clone(shared), Arc::clone(stop_flag));
+    let mut parser = Parser::from_stream_with_visitor(stream, visitor)
+        .map_err(|err| format!("SourceTV parser init failed: {err}"))?;
+
+    while !*cancel_rx.borrow() && !stop_flag.load(Ordering::Acquire) {
+        let next_packet = tokio::select! {
+            biased;
+            () = wait_for_cancel(cancel_rx) => return Ok(SessionOutcome::Cancelled),
+            pkt = parser.demo_stream_mut().next_packet() => pkt,
+        };
+
+        match next_packet {
+            None => return Ok(SessionOutcome::Ended),
+            Some(Ok(_)) => match parser.run_to_end() {
+                Ok(()) => {}
+                Err(ParserError::Visitor(LiveVisitorError::Cancelled)) => {
+                    return Ok(SessionOutcome::Cancelled);
+                }
+                Err(ParserError::Visitor(LiveVisitorError::MatchEnded)) => {
+                    return Ok(SessionOutcome::Ended);
+                }
+                Err(err) => return Err(format!("SourceTV parse failed: {err}")),
+            },
+            Some(Err(err)) => return Err(format!("SourceTV fragment fetch failed: {err}")),
+        }
+    }
+
+    Ok(SessionOutcome::Cancelled)
 }
 
 async fn stream_loop(
@@ -987,7 +1046,7 @@ async fn stream_loop(
     config: LiveSourceConfig,
     shared: Arc<Mutex<LiveSharedState>>,
     stop_flag: Arc<AtomicBool>,
-    cancel_notify: Arc<Notify>,
+    mut cancel_rx: watch::Receiver<bool>,
 ) {
     let client = match build_read_only_http_client(config.request_timeout) {
         Ok(c) => c,
@@ -1006,21 +1065,20 @@ async fn stream_loop(
     let mut backoff = initial_delay;
     let mut consecutive_errors: u32 = 0;
 
-    while !stop_flag.load(Ordering::Acquire) {
-        let connect_result = tokio::select! {
-            () = cancel_notify.notified() => {
-                set_shared_status(&shared, SourceStatus::Ended);
+    while !*cancel_rx.borrow() && !stop_flag.load(Ordering::Acquire) {
+        match run_stream_session(
+            &client,
+            &broadcast_url,
+            config.min_damage,
+            &shared,
+            &stop_flag,
+            &mut cancel_rx,
+        )
+        .await
+        {
+            Ok(SessionOutcome::Ended | SessionOutcome::Cancelled) => {
+                finish_and_clear(&shared);
                 return;
-            }
-            res = BroadcastHttp::start_streaming(client.clone(), broadcast_url.clone()) => res,
-        };
-
-        let stream = match connect_result {
-            Ok(stream) => {
-                consecutive_errors = 0;
-                backoff = initial_delay;
-                set_shared_status(&shared, SourceStatus::Streaming);
-                stream
             }
             Err(err) => {
                 consecutive_errors = consecutive_errors.saturating_add(1);
@@ -1028,126 +1086,37 @@ async fn stream_loop(
                     set_shared_status(
                         &shared,
                         SourceStatus::Error(format!(
-                            "SourceTV connection failed after {consecutive_errors} attempts: {err}"
+                            "{err} (after {consecutive_errors} consecutive attempts)"
                         )),
                     );
                     return;
                 }
-                if !sleep_or_cancel(backoff, &stop_flag, &cancel_notify).await {
-                    set_shared_status(&shared, SourceStatus::Ended);
+                if !sleep_or_cancel(backoff, &stop_flag, &mut cancel_rx).await {
+                    finish_and_clear(&shared);
                     return;
                 }
                 backoff = backoff.saturating_mul(2).min(max_delay);
-                continue;
             }
-        };
-
-        let visitor = StreamingDamageVisitor::new(
-            config.min_damage,
-            Arc::clone(&shared),
-            Arc::clone(&stop_flag),
-        );
-        let mut parser = match Parser::from_stream_with_visitor(stream, visitor) {
-            Ok(p) => p,
-            Err(err) => {
-                consecutive_errors = consecutive_errors.saturating_add(1);
-                if consecutive_errors >= max_errors {
-                    set_shared_status(
-                        &shared,
-                        SourceStatus::Error(format!("SourceTV parser init failed: {err}")),
-                    );
-                    return;
-                }
-                if !sleep_or_cancel(backoff, &stop_flag, &cancel_notify).await {
-                    set_shared_status(&shared, SourceStatus::Ended);
-                    return;
-                }
-                backoff = backoff.saturating_mul(2).min(max_delay);
-                continue;
-            }
-        };
-
-        let mut reconnect_needed = false;
-        while !stop_flag.load(Ordering::Acquire) {
-            let next_packet = tokio::select! {
-                () = cancel_notify.notified() => {
-                    set_shared_status(&shared, SourceStatus::Ended);
-                    return;
-                }
-                pkt = parser.demo_stream_mut().next_packet() => pkt,
-            };
-
-            match next_packet {
-                None => {
-                    // Relay returned 404 after retries / broadcast ended cleanly.
-                    set_shared_status(&shared, SourceStatus::Ended);
-                    return;
-                }
-                Some(Ok(_)) => match parser.run_to_end() {
-                    Ok(()) => {
-                        consecutive_errors = 0;
-                        backoff = initial_delay;
-                    }
-                    Err(
-                        ParserError::Visitor(LiveVisitorError::Cancelled)
-                        | ParserError::Visitor(LiveVisitorError::MatchEnded),
-                    ) => {
-                        set_shared_status(&shared, SourceStatus::Ended);
-                        return;
-                    }
-                    Err(err) => {
-                        consecutive_errors = consecutive_errors.saturating_add(1);
-                        if consecutive_errors >= max_errors {
-                            set_shared_status(
-                                &shared,
-                                SourceStatus::Error(format!(
-                                    "SourceTV parse failed after {consecutive_errors} attempts: {err}"
-                                )),
-                            );
-                            return;
-                        }
-                        reconnect_needed = true;
-                        break;
-                    }
-                },
-                Some(Err(err)) => {
-                    consecutive_errors = consecutive_errors.saturating_add(1);
-                    if consecutive_errors >= max_errors {
-                        set_shared_status(
-                            &shared,
-                            SourceStatus::Error(format!(
-                                "SourceTV fragment fetch failed after {consecutive_errors} attempts: {err}"
-                            )),
-                        );
-                        return;
-                    }
-                    reconnect_needed = true;
-                    break;
-                }
-            }
-        }
-
-        if reconnect_needed {
-            if !sleep_or_cancel(backoff, &stop_flag, &cancel_notify).await {
-                set_shared_status(&shared, SourceStatus::Ended);
-                return;
-            }
-            backoff = backoff.saturating_mul(2).min(max_delay);
         }
     }
 
-    set_shared_status(&shared, SourceStatus::Ended);
+    finish_and_clear(&shared);
 }
 
-/// Sleeps for `delay` unless `stop_flag` / `cancel_notify` fires first.
+/// Sleeps for `delay` unless `stop_flag` / `cancel_rx` signals cancellation first.
 /// Returns `true` if the sleep completed normally, or `false` if cancelled.
-async fn sleep_or_cancel(delay: Duration, stop_flag: &AtomicBool, cancel_notify: &Notify) -> bool {
-    if stop_flag.load(Ordering::Acquire) {
+async fn sleep_or_cancel(
+    delay: Duration,
+    stop_flag: &AtomicBool,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> bool {
+    if *cancel_rx.borrow() || stop_flag.load(Ordering::Acquire) {
         return false;
     }
     tokio::select! {
-        () = cancel_notify.notified() => false,
-        () = tokio::time::sleep(delay) => !stop_flag.load(Ordering::Acquire),
+        biased;
+        () = wait_for_cancel(cancel_rx) => false,
+        () = tokio::time::sleep(delay) => !*cancel_rx.borrow() && !stop_flag.load(Ordering::Acquire),
     }
 }
 
@@ -1398,6 +1367,21 @@ mod tests {
         let server_500 = MockHttpServer::start(|_, _| (500, "text/plain", b"boom".to_vec()));
         let cfg_500 = LiveDiscoveryConfig::with_api_base_url(server_500.base_url());
         assert!(discover_live_broadcast(&sample_roster(), &cfg_500).is_none());
+
+        // 4. Partial /heartbeat roster (< 10 resolved heroes) returns None cleanly.
+        let mut partial_roster = [None; SLOT_COUNT];
+        partial_roster[0] = Some(1);
+        partial_roster[1] = Some(2);
+        assert!(discover_live_broadcast(&partial_roster, &cfg_missing).is_none());
+
+        // 5. Slow HTTP server exceeding request_timeout does not panic and returns None.
+        let server_slow = MockHttpServer::start(|_, _| {
+            thread::sleep(Duration::from_millis(250));
+            (200, "application/json", b"[]".to_vec())
+        });
+        let cfg_timeout = LiveDiscoveryConfig::with_api_base_url(server_slow.base_url())
+            .with_request_timeout(Duration::from_millis(40));
+        assert!(discover_live_broadcast(&sample_roster(), &cfg_timeout).is_none());
     }
 
     #[test]
@@ -1568,5 +1552,31 @@ mod tests {
             "shutdown must cancel backoff immediately, took {elapsed:?}"
         );
         assert!(adapter.events_in_window(0.0, 100.0).is_empty());
+    }
+
+    #[test]
+    fn live_adapter_immediate_shutdown_has_no_lost_wakeup_race() {
+        // Server intentionally delays response to simulate a slow/hanging HTTP endpoint.
+        let server = MockHttpServer::start(|_, _| {
+            thread::sleep(Duration::from_millis(400));
+            (503, "text/plain", b"slow".to_vec())
+        });
+
+        let mut cfg = LiveSourceConfig::new(format!("{}/tv/77_1", server.base_url()), 1.0);
+        cfg.request_timeout = Duration::from_secs(10);
+        cfg.reconnect_initial_delay = Duration::from_secs(10);
+
+        let mut adapter = LiveSourceTvAdapter::connect(cfg).expect("connect live adapter");
+        // Zero sleep before shutdown — level-triggered watch channel must cancel immediately
+        // even if shutdown() arrives before the worker thread starts polling select!.
+        let started = std::time::Instant::now();
+        adapter.shutdown();
+        let elapsed = started.elapsed();
+
+        assert_eq!(adapter.status(), SourceStatus::Ended);
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "immediate shutdown must not stall on lost wakeup, took {elapsed:?}"
+        );
     }
 }
