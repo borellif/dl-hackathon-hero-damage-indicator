@@ -5,6 +5,7 @@
 //! [`crate::engine::HighlightEngine`] state machine and the localhost
 //! [`crate::bridge::BridgeServer`].
 
+pub mod live;
 pub mod replay;
 
 use std::path::PathBuf;
@@ -12,6 +13,13 @@ use std::path::PathBuf;
 use crate::damage;
 use crate::engine::HeroDamageEvent;
 
+pub use live::{
+    DEADLOCK_STEAM_APP_ID, DEFAULT_DEADLOCK_API_BASE_URL, DEFAULT_RING_BUFFER_RETENTION_SEC,
+    DiscoveredBroadcast, DiscoveryOrigin, LiveDiscoveryConfig, LiveSourceConfig, LiveSourceError,
+    LiveSourceTvAdapter, RollingEventBuffer, discover_broadcast_from_console_log,
+    discover_live_broadcast, discover_live_broadcast_async, extract_latest_broadcast_url_from_log,
+    normalize_broadcast_url, resolve_console_log_path,
+};
 pub use replay::{
     DEFAULT_REPLAY_ROSTER_SIZE, ReplayCandidate, ReplayFileAdapter, find_matching_replay,
     resolve_replays_dir, rosters_match,
