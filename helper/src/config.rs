@@ -26,7 +26,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             min_damage: 1.0,
-            hold_ms: 1000,
+            hold_ms: 650,
             sync_offset_ms: 0,
             port: 18791,
             deadlock_dir: None,
@@ -94,7 +94,10 @@ pub fn help_text() -> String {
 hdi-helper {} — Deadlock Hero Damage Indicator (Spectator-only helper)
 
 USAGE:
-    hdi-helper [OPTIONS]
+    hdi-helper [OPTIONS] [REPLAY.dem]
+
+ARGS:
+    [REPLAY.dem]                 Optional positional .dem replay path (drag-and-drop; equivalent to --replay)
 
 OPTIONS:
     -h, --help                   Show this help message and exit
@@ -553,10 +556,36 @@ where
 {
     let mut iter = args.into_iter();
     let mut overrides = CliOverrides::default();
+    let mut positional_replay_seen = false;
 
     while let Some(arg_os) = iter.next() {
-        let arg = arg_os
-            .as_ref()
+        let arg_ref = arg_os.as_ref();
+        let is_flag = arg_ref.to_str().is_some_and(|s| s.starts_with('-'));
+
+        if !is_flag {
+            let path = Path::new(arg_ref);
+            let is_dem = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("dem"));
+            if !is_dem {
+                return Err(ConfigError::Cli(format!(
+                    "unexpected positional argument '{}'",
+                    path.display()
+                )));
+            }
+            if positional_replay_seen || overrides.replay.is_some() {
+                return Err(ConfigError::Cli(
+                    "multiple replay paths specified; pass either --replay <PATH> or a single <FILE.dem>"
+                        .to_string(),
+                ));
+            }
+            overrides.replay = Some(path.to_path_buf());
+            positional_replay_seen = true;
+            continue;
+        }
+
+        let arg = arg_ref
             .to_str()
             .ok_or_else(|| ConfigError::Cli("non-UTF-8 CLI flag encountered".to_string()))?;
 
@@ -565,6 +594,12 @@ where
         }
 
         if let Some((flag, inline_val)) = arg.split_once('=') {
+            if flag == "--replay" && positional_replay_seen {
+                return Err(ConfigError::Cli(
+                    "multiple replay paths specified; pass either --replay <PATH> or a single <FILE.dem>"
+                        .to_string(),
+                ));
+            }
             apply_cli_flag_str(&mut overrides, flag, inline_val)?;
             continue;
         }
@@ -584,6 +619,12 @@ where
                 overrides.deadlock_dir = Some(PathBuf::from(val));
             }
             "--replay" => {
+                if positional_replay_seen {
+                    return Err(ConfigError::Cli(
+                        "multiple replay paths specified; pass either --replay <PATH> or a single <FILE.dem>"
+                            .to_string(),
+                    ));
+                }
                 let val = next_cli_os(&mut iter, "--replay")?;
                 overrides.replay = Some(PathBuf::from(val));
             }
@@ -594,13 +635,8 @@ where
                 })?;
                 apply_cli_flag_str(&mut overrides, arg, val)?;
             }
-            other if other.starts_with('-') => {
+            other => {
                 return Err(ConfigError::Cli(format!("unknown flag '{other}'")));
-            }
-            positional => {
-                return Err(ConfigError::Cli(format!(
-                    "unexpected positional argument '{positional}'"
-                )));
             }
         }
     }
@@ -709,7 +745,7 @@ mod tests {
     fn default_config_matches_locked_spec() {
         let cfg = Config::default();
         assert_eq!(cfg.min_damage, 1.0);
-        assert_eq!(cfg.hold_ms, 1000);
+        assert_eq!(cfg.hold_ms, 650);
         assert_eq!(cfg.sync_offset_ms, 0);
         assert_eq!(cfg.port, 18791);
         assert!(cfg.deadlock_dir.is_none());
@@ -736,7 +772,7 @@ mod tests {
         };
         assert_eq!(partial_cfg.port, 19000);
         assert_eq!(partial_cfg.min_damage, 5.0);
-        assert_eq!(partial_cfg.hold_ms, 1000);
+        assert_eq!(partial_cfg.hold_ms, 650);
         assert_eq!(partial_cfg.sync_offset_ms, 0);
         assert!(partial_cfg.deadlock_dir.is_none());
         assert!(partial_cfg.replay.is_none());
@@ -927,5 +963,45 @@ mod tests {
         assert!(Config::load(None, ["--bogus-flag=1"]).is_err());
         assert!(Config::load(None, ["--port"]).is_err());
         assert!(Config::load(None, ["unexpected-positional"]).is_err());
+    }
+
+    #[test]
+    fn positional_dem_argument_sets_replay_and_overrides_toml() {
+        let dir = tempdir().expect("tempdir");
+        let toml_path = dir.path().join("hdi.toml");
+        fs::write(&toml_path, "replay = '/toml/older.dem'\nport = 19999\n").expect("write toml");
+
+        // Positional .dem overrides hdi.toml and supports spaces and '=' in filenames.
+        let outcome = Config::load(
+            Some(&toml_path),
+            ["--hold-ms", "1250", "/replays/match=135966048 final.dem"],
+        )
+        .expect("positional .dem must parse");
+        let CliOutcome::Run(cfg) = outcome else {
+            panic!("expected Run outcome");
+        };
+        assert_eq!(cfg.port, 19999);
+        assert_eq!(cfg.hold_ms, 1250);
+        assert_eq!(
+            cfg.replay,
+            Some(PathBuf::from("/replays/match=135966048 final.dem"))
+        );
+
+        // Case-insensitive .DEM extension works too.
+        let upper = Config::load(None, [r"C:\Replays\135966048.DEM"]).expect("uppercase .DEM");
+        let CliOutcome::Run(upper_cfg) = upper else {
+            panic!("expected Run outcome");
+        };
+        assert_eq!(
+            upper_cfg.replay,
+            Some(PathBuf::from(r"C:\Replays\135966048.DEM"))
+        );
+
+        // Reject multiple replay paths (duplicate positional or positional + --replay).
+        assert!(Config::load(None, ["a.dem", "b.dem"]).is_err());
+        assert!(Config::load(None, ["--replay", "a.dem", "b.dem"]).is_err());
+        assert!(Config::load(None, ["a.dem", "--replay", "b.dem"]).is_err());
+        assert!(Config::load(None, ["a.dem", "--replay=b.dem"]).is_err());
+        assert!(Config::load(None, ["not-a-replay.txt"]).is_err());
     }
 }

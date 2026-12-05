@@ -443,16 +443,16 @@ mod tests {
     fn hold_duration_and_timer_reset_on_sustained_damage() {
         let mut engine = HighlightEngine::new(&Config::default());
 
-        // Single Hero Damage event stays active for 1000 ms and clears at expiry.
+        // Single Hero Damage event stays active for 650 ms (default hold_ms) and clears at expiry.
         engine.apply_heartbeat(heartbeat(Some(100.0), 1_000, 0));
         engine.ingest_event(damage(100.0, 1, 25.0));
 
         assert_eq!(engine.evaluate_mask(1_000), 1 << 0);
-        assert_eq!(engine.evaluate_mask(1_500), 1 << 0);
-        assert_eq!(engine.evaluate_mask(1_999), 1 << 0);
-        assert_eq!(engine.evaluate_mask(2_000), 0);
+        assert_eq!(engine.evaluate_mask(1_400), 1 << 0);
+        assert_eq!(engine.evaluate_mask(1_649), 1 << 0);
+        assert_eq!(engine.evaluate_mask(1_650), 0);
 
-        // Repeated Hero Damage every 400 ms resets the 1000 ms hold cleanly without flickering off.
+        // Repeated Hero Damage every 400 ms resets the 650 ms hold cleanly without flickering off.
         engine.apply_heartbeat(heartbeat(Some(104.0), 5_000, 0));
         engine.ingest_events(&[
             damage(104.0, 2, 12.0),
@@ -471,15 +471,11 @@ mod tests {
         assert_eq!(hb_105.active_mask, 1 << 1);
 
         assert_eq!(engine.evaluate_mask(6_200), 1 << 1);
-        assert_eq!(engine.evaluate_mask(6_800), 1 << 1);
+        assert_eq!(engine.evaluate_mask(6_600), 1 << 1);
 
-        let hb_106 = engine.apply_heartbeat(heartbeat(Some(106.0), 7_000, 0));
-        assert!(!hb_106.seek_detected);
-        assert_eq!(hb_106.active_mask, 1 << 1);
-
-        // Last Hero Damage event fired at wall = 6_200 -> active through 7_199, expires cleanly at 7_200.
-        assert_eq!(engine.evaluate_mask(7_199), 1 << 1);
-        assert_eq!(engine.evaluate_mask(7_200), 0);
+        // Last Hero Damage event fired at wall = 6_200 -> active through 6_849, expires cleanly at 6_850.
+        assert_eq!(engine.evaluate_mask(6_849), 1 << 1);
+        assert_eq!(engine.evaluate_mask(6_850), 0);
     }
 
     #[test]
@@ -601,9 +597,9 @@ mod tests {
         assert_eq!(engine.evaluate_mask(2_000), 1 << 1);
         assert_eq!(engine.evaluate_mask(2_299), 1 << 1);
         assert_eq!(engine.evaluate_mask(2_300), (1 << 1) | (1 << 2));
-        assert_eq!(engine.evaluate_mask(3_000), 1 << 2);
-        assert_eq!(engine.evaluate_mask(3_299), 1 << 2);
-        assert_eq!(engine.evaluate_mask(3_300), 0);
+        assert_eq!(engine.evaluate_mask(2_650), 1 << 2);
+        assert_eq!(engine.evaluate_mask(2_949), 1 << 2);
+        assert_eq!(engine.evaluate_mask(2_950), 0);
 
         // Forward seek to 180.0s -> effective clock is 179.5s.
         let fwd_seek = engine.apply_heartbeat(heartbeat(Some(180.0), 4_000, 0));
@@ -645,9 +641,9 @@ mod tests {
         assert_eq!(engine.evaluate_mask(2_000), 1 << 2);
         assert_eq!(engine.evaluate_mask(2_199), 1 << 2);
         assert_eq!(engine.evaluate_mask(2_200), (1 << 2) | (1 << 3));
-        assert_eq!(engine.evaluate_mask(3_000), 1 << 3);
-        assert_eq!(engine.evaluate_mask(3_199), 1 << 3);
-        assert_eq!(engine.evaluate_mask(3_200), 0);
+        assert_eq!(engine.evaluate_mask(2_650), 1 << 3);
+        assert_eq!(engine.evaluate_mask(2_849), 1 << 3);
+        assert_eq!(engine.evaluate_mask(2_850), 0);
 
         // Forward seek to 180.0s -> effective clock is 180.5s.
         let fwd_seek = engine.apply_heartbeat(heartbeat(Some(180.0), 4_000, 0));
@@ -671,14 +667,14 @@ mod tests {
         assert_eq!(engine.evaluate_mask(1_000), 1 << 0);
 
         // #GameTime stays frozen at 100.0 across successive heartbeats.
-        for wall in [1_250, 1_500, 1_750, 1_999] {
+        for wall in [1_250, 1_500, 1_649] {
             let outcome = engine.apply_heartbeat(heartbeat(Some(100.0), wall, 0));
             assert!(!outcome.seek_detected);
             assert_eq!(outcome.active_mask, 1 << 0);
         }
 
-        // Wall time reaches and exceeds hold_ms (1000 ms) -> expires cleanly to 0.
-        let expired = engine.apply_heartbeat(heartbeat(Some(100.0), 2_000, 0));
+        // Wall time reaches and exceeds hold_ms (650 ms) -> expires cleanly to 0.
+        let expired = engine.apply_heartbeat(heartbeat(Some(100.0), 1_650, 0));
         assert!(!expired.seek_detected);
         assert_eq!(expired.active_mask, 0);
 
@@ -711,8 +707,8 @@ mod tests {
 
         assert_eq!(pos_engine.evaluate_mask(1_749), 0);
         assert_eq!(pos_engine.evaluate_mask(1_750), 1 << 0);
-        assert_eq!(pos_engine.evaluate_mask(2_749), 1 << 0);
-        assert_eq!(pos_engine.evaluate_mask(2_750), 0);
+        assert_eq!(pos_engine.evaluate_mask(2_399), 1 << 0);
+        assert_eq!(pos_engine.evaluate_mask(2_400), 0);
 
         // Negative sync_offset_ms (-250 ms): event at T=100.0 activates 250 ms later
         // relative to raw #GameTime (at interpolated #GameTime = 100.25).
@@ -727,8 +723,8 @@ mod tests {
         assert_eq!(neg_engine.evaluate_mask(2_000), 0);
         assert_eq!(neg_engine.evaluate_mask(2_249), 0);
         assert_eq!(neg_engine.evaluate_mask(2_250), 1 << 0);
-        assert_eq!(neg_engine.evaluate_mask(3_249), 1 << 0);
-        assert_eq!(neg_engine.evaluate_mask(3_250), 0);
+        assert_eq!(neg_engine.evaluate_mask(2_899), 1 << 0);
+        assert_eq!(neg_engine.evaluate_mask(2_900), 0);
     }
 
     #[test]
@@ -819,8 +815,8 @@ mod tests {
             engine.evaluate_mask(3_600),
             (1 << 0) | (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5)
         );
-        // 0.0 events expire at 4_000 while 0.4 and 0.6 events remain active.
-        assert_eq!(engine.evaluate_mask(4_000), (1 << 1) | (1 << 5));
+        // 0.0 events expire at 3_650 while 0.4 and 0.6 events remain active.
+        assert_eq!(engine.evaluate_mask(3_650), (1 << 1) | (1 << 5));
     }
 
     #[test]
@@ -881,15 +877,16 @@ mod tests {
         assert_eq!(engine.evaluate_mask(1_750), (1 << 0) | (1 << 1));
 
         // #GameTime ticks from 10.0 -> 11.0 at wall = 2_000, re-anchoring interpolation.
+        // Slot 0 (fired at 1_300) expired at 1_950; slot 1 (fired at 1_750) remains active until 2_400.
         let tick = engine.apply_heartbeat(heartbeat(Some(11.0), 2_000, 0));
         assert!(!tick.seek_detected);
-        assert_eq!(tick.active_mask, (1 << 0) | (1 << 1));
+        assert_eq!(tick.active_mask, 1 << 1);
         assert_eq!(engine.effective_game_time_sec(2_000), Some(11.0));
 
-        assert_eq!(engine.evaluate_mask(2_199), (1 << 0) | (1 << 1));
-        assert_eq!(engine.evaluate_mask(2_200), (1 << 0) | (1 << 1) | (1 << 2));
-        // Slot 0 (fired at 1_300) expires at 2_300.
-        assert_eq!(engine.evaluate_mask(2_300), (1 << 1) | (1 << 2));
+        assert_eq!(engine.evaluate_mask(2_199), 1 << 1);
+        assert_eq!(engine.evaluate_mask(2_200), (1 << 1) | (1 << 2));
+        // Slot 1 (fired at 1_750) expires at 2_400 while slot 2 (fired at 2_200) stays active.
+        assert_eq!(engine.evaluate_mask(2_400), 1 << 2);
     }
 
     #[test]
@@ -897,14 +894,14 @@ mod tests {
         let mut engine = HighlightEngine::new(&Config::default());
         engine.apply_heartbeat(heartbeat(Some(100.0), 1_000, 0));
 
-        // Newer event at 100.6 activates at wall = 1_600 (expires at 2_600).
+        // Newer event at 100.6 activates at wall = 1_600 (expires at 2_250).
         engine.ingest_event(damage(100.6, 1, 20.0));
         assert_eq!(engine.evaluate_mask(1_600), 1 << 0);
 
-        // Late-arriving older event at 100.1 (expires at 2_100) must not shorten 2_600.
+        // Late-arriving older event at 100.1 (expires at 1_750) must not shorten 2_250.
         engine.ingest_event(damage(100.1, 1, 20.0));
-        assert_eq!(engine.evaluate_mask(2_599), 1 << 0);
-        assert_eq!(engine.evaluate_mask(2_600), 0);
+        assert_eq!(engine.evaluate_mask(2_249), 1 << 0);
+        assert_eq!(engine.evaluate_mask(2_250), 0);
     }
 
     #[test]

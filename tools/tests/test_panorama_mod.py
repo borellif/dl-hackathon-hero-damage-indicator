@@ -134,12 +134,15 @@ class PanoramaXmlAndCssSpecTests(unittest.TestCase):
         self.assertIn("border-radius: 50%", css_text)
         self.assertIn("background-color: #FF5A0040", css_text)
         self.assertNotIn("box-shadow", css_text)
-        self.assertIn("transition-duration: 0.25s", css_text)
+        self.assertIn("@keyframes 'HdiFadeOut'", css_text)
+        self.assertIn("animation-name: HdiFadeOut", css_text)
+        self.assertIn("animation-duration: 0.35s", css_text)
+        self.assertIn("animation-iteration-count: 1", css_text)
         self.assertIn(".HdiActive", css_text)
+        self.assertIn(".HdiFadeOut", css_text)
         self.assertIn(".HdiInstantClear", css_text)
-        # Steady highlight while active: no pulsing keyframe animation.
-        self.assertNotIn("@keyframes", css_text)
-        self.assertNotIn("animation-name", css_text)
+        # Steady highlight while active: no infinite pulsing animation.
+        self.assertNotIn("animation-iteration-count: infinite", css_text)
 
 
 class PanoramaBridgeScriptTests(unittest.TestCase):
@@ -171,7 +174,8 @@ class PanoramaBridgeScriptTests(unittest.TestCase):
         self.assertIn("file://{resources}/layout/custom/hdi_highlight.xml", self.js_text)
         self.assertIn('BHasClass("Dead")', self.js_text)
         self.assertIn("#FF5A00", self.js_text)
-        self.assertIn("0.25s", self.js_text)
+        self.assertIn("0.35s", self.js_text)
+        self.assertIn("HdiFadeOut", self.js_text)
 
     def test_node_syntax_check_if_available(self) -> None:
         node = shutil.which("node")

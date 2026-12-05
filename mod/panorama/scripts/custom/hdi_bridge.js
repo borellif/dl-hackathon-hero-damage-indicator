@@ -7,12 +7,14 @@
 	const POLL_INTERVAL_SEC = 0.1;
 	const HEARTBEAT_INTERVAL_SEC = 0.25;
 	const INERT_CHECK_INTERVAL_SEC = 1.0;
-	const SLOT_STALE_MS = 260;
+	const SLOT_STALE_MS = 180;
 
 	const HIGHLIGHT_LAYOUT = "file://{resources}/layout/custom/hdi_highlight.xml";
 	const HIGHLIGHT_OVERLAY_ID = "HdiHighlightOverlay";
 	const HIGHLIGHT_COLOR = "#FF5A00";
-	const FADE_OUT_DURATION = "0.25s";
+	const FADE_OUT_DURATION = "0.35s";
+	const FADE_OUT_SEC = 0.35;
+	const SOULS_ARM_DELAY_SEC = 0.03;
 	const SOULS_TEXT_WASH_ACTIVE = "#FFFFFF";
 	const SOULS_TEXT_SHADOW_ACTIVE = "0px 1px 3px 2.0 #000000cc";
 
@@ -38,6 +40,7 @@
 	const cachedSoulsLabels = new Array(SLOT_COUNT).fill(null);
 	const slotLastLoadedMs = new Array(SLOT_COUNT).fill(0);
 	const slotActive = new Array(SLOT_COUNT).fill(false);
+	const slotStateGen = new Array(SLOT_COUNT).fill(0);
 
 	function log(msg) {
 		try {
@@ -230,23 +233,67 @@
 			return;
 		}
 		try {
-			ring.SetHasClass("HdiInstantClear", !active && instantClear);
-			ring.SetHasClass("HdiActive", active);
+			if (active) {
+				ring.SetHasClass("HdiInstantClear", false);
+				ring.SetHasClass("HdiFadeOut", false);
+				ring.SetHasClass("HdiActive", true);
+			} else if (instantClear) {
+				ring.SetHasClass("HdiActive", false);
+				ring.SetHasClass("HdiFadeOut", false);
+				ring.SetHasClass("HdiInstantClear", true);
+			} else {
+				ring.SetHasClass("HdiActive", false);
+				ring.SetHasClass("HdiInstantClear", false);
+				ring.SetHasClass("HdiFadeOut", true);
+			}
 		} catch (e) {}
 	}
 
-	function setSoulsBoxState(souls, soulsLabel, active, instantClear) {
+	function setSoulsBoxState(idx, souls, soulsLabel, active, instantClear) {
+		const gen = idx >= 0 ? (slotStateGen[idx] += 1) : 0;
 		if (isValid(souls)) {
 			try {
 				souls.style.transitionProperty = "background-color";
-				souls.style.transitionDuration = active || instantClear ? "0.0s" : FADE_OUT_DURATION;
-				souls.style.backgroundColor = active ? HIGHLIGHT_COLOR : null;
+				souls.style.transitionTimingFunction = "ease-out";
+				if (active) {
+					souls.style.transitionDuration = "0.0s";
+					souls.style.backgroundColor = HIGHLIGHT_COLOR;
+					if (idx >= 0) {
+						$.Schedule(SOULS_ARM_DELAY_SEC, function () {
+							if (slotStateGen[idx] === gen && slotActive[idx] && isValid(souls)) {
+								try {
+									souls.style.transitionDuration = FADE_OUT_DURATION;
+								} catch (e) {}
+							}
+						});
+					}
+				} else if (instantClear) {
+					souls.style.transitionDuration = "0.0s";
+					souls.style.backgroundColor = null;
+				} else {
+					souls.style.transitionDuration = FADE_OUT_DURATION;
+					souls.style.backgroundColor = null;
+				}
 			} catch (e) {}
 		}
 		if (isValid(soulsLabel)) {
 			try {
-				soulsLabel.style.washColor = active ? SOULS_TEXT_WASH_ACTIVE : null;
-				soulsLabel.style.textShadow = active ? SOULS_TEXT_SHADOW_ACTIVE : null;
+				if (active) {
+					soulsLabel.style.washColor = SOULS_TEXT_WASH_ACTIVE;
+					soulsLabel.style.textShadow = SOULS_TEXT_SHADOW_ACTIVE;
+				} else if (instantClear || idx < 0) {
+					soulsLabel.style.washColor = null;
+					soulsLabel.style.textShadow = null;
+				} else {
+					$.Schedule(FADE_OUT_SEC, function () {
+						if (slotStateGen[idx] === gen && !slotActive[idx] && isValid(soulsLabel)) {
+							try {
+								soulsLabel.style.washColor = null;
+								soulsLabel.style.textShadow = null;
+							} catch (e) {}
+						}
+					});
+				}
 			} catch (e) {}
 		}
 	}
@@ -258,7 +305,7 @@
 			} catch (e) {}
 		}
 		setRingState(ring, false, true);
-		setSoulsBoxState(souls, soulsLabel, false, true);
+		setSoulsBoxState(-1, souls, soulsLabel, false, true);
 	}
 
 	function applySlotHighlight(idx, active, instantClear) {
@@ -278,7 +325,7 @@
 			} catch (e) {}
 		}
 		setRingState(ring, active, instantClear);
-		setSoulsBoxState(souls, soulsLabel, active, instantClear);
+		setSoulsBoxState(idx, souls, soulsLabel, active, instantClear);
 	}
 
 	function ensureCardOverlay(idx, card) {
