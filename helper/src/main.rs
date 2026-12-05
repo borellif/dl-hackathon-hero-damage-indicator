@@ -13,7 +13,8 @@ use hdi_helper::config::{CliOutcome, Config};
 use hdi_helper::engine::{HeartbeatSnapshot, HighlightEngine, SLOT_COUNT};
 use hdi_helper::heroes::HeroResolver;
 use hdi_helper::source::{
-    MatchSource, ReplayFileAdapter, find_matching_replay, resolve_replays_dir,
+    LiveSourceConfig, LiveSourceTvAdapter, MatchSource, ReplayFileAdapter, find_matching_replay,
+    resolve_replays_dir,
 };
 
 /// Main pipeline tick interval (40 Hz — 4x faster than Panorama's 10 Hz `/slot` poll).
@@ -283,13 +284,6 @@ fn format_loaded_replay_summary(adapter: &ReplayFileAdapter, elapsed: Duration) 
 }
 
 fn run_helper(config: Config, stop_flag: Arc<AtomicBool>) -> ExitCode {
-    if config.replay.is_none() && config.broadcast.is_some() {
-        eprintln!(
-            "hdi-helper: --broadcast live SourceTV streaming is not yet enabled in this build (scheduled for HDI-009). Pass --replay <path.dem> or omit --broadcast for offline local-replay auto mode."
-        );
-        return ExitCode::FAILURE;
-    }
-
     log_status(config.format_summary());
 
     let deadlock_dir =
@@ -339,6 +333,27 @@ fn run_helper(config: Config, stop_flag: Arc<AtomicBool>) -> ExitCode {
                 eprintln!(
                     "hdi-helper: failed to index replay '{}': {err}",
                     replay_path.display()
+                );
+                bridge.shutdown();
+                return ExitCode::FAILURE;
+            }
+        }
+    } else if let Some(ref broadcast_url) = config.broadcast {
+        log_status(format!(
+            "Connecting directly to live SourceTV broadcast '{broadcast_url}' (read-only GET)..."
+        ));
+        let live_cfg = LiveSourceConfig::new(broadcast_url, config.min_damage);
+        match LiveSourceTvAdapter::connect(live_cfg) {
+            Ok(adapter) => {
+                log_status(format!(
+                    "Connected to SourceTV broadcast '{}' (rolling 30s ring buffer active).",
+                    adapter.broadcast_url()
+                ));
+                initial_source = Some(Box::new(adapter));
+            }
+            Err(err) => {
+                eprintln!(
+                    "hdi-helper: failed to connect to live SourceTV broadcast '{broadcast_url}': {err}"
                 );
                 bridge.shutdown();
                 return ExitCode::FAILURE;
@@ -400,8 +415,9 @@ fn run_helper(config: Config, stop_flag: Arc<AtomicBool>) -> ExitCode {
             }
         }
 
-        // Local-replay auto discovery (strictly offline; only active when no explicit `--replay`).
+        // Local-replay auto discovery (strictly offline; only active when no explicit `--replay` or `--broadcast`).
         if config.replay.is_none()
+            && config.broadcast.is_none()
             && let (Some(dir), Some(roster)) = (&replays_dir, outcome.latest_roster)
             && roster_ready_for_auto_scan(&roster, outcome.slots_reported)
             && let Some(sig) = RosterSignature::from_heartbeat_roster(&roster)
@@ -769,5 +785,32 @@ mod tests {
             RosterSignature::from_heartbeat_roster(&[None; SLOT_COUNT]),
             None
         );
+    }
+
+    #[test]
+    fn cli_parses_explicit_broadcast_and_rejects_invalid_url() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing_toml = dir.path().join("missing.toml");
+
+        let parsed = Config::load(
+            Some(&missing_toml),
+            [
+                "--broadcast",
+                "http://dist1-ord1.steamcontent.com/tv/148218876_1656322215",
+            ],
+        )
+        .expect("parse --broadcast");
+
+        let CliOutcome::Run(cfg) = parsed else {
+            panic!("expected CliOutcome::Run");
+        };
+        assert_eq!(
+            cfg.broadcast.as_deref(),
+            Some("http://dist1-ord1.steamcontent.com/tv/148218876_1656322215")
+        );
+        assert!(cfg.replay.is_none());
+
+        let invalid = LiveSourceTvAdapter::connect(LiveSourceConfig::new("not-a-url", 1.0));
+        assert!(invalid.is_err());
     }
 }
