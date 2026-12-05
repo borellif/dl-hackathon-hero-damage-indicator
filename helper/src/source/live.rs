@@ -485,6 +485,12 @@ struct LiveBroadcastUrlDto {
     broadcast_url: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct SingleLiveBroadcastUrlDto {
+    #[serde(alias = "url")]
+    broadcast_url: String,
+}
+
 fn parse_api_team(value: Option<&serde_json::Value>) -> Option<u8> {
     let val = value?;
     if let Some(num) = val.as_u64() {
@@ -532,7 +538,16 @@ fn count_roster_overlap(
         .count()
 }
 
-fn build_read_only_http_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
+fn build_discovery_http_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
+    // Do NOT inject a manual Accept-Encoding header here so reqwest's built-in
+    // gzip decompression automatically inflates compressed API responses.
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .user_agent("hdi-helper/0.1 (Spectator-only; read-only GET)")
+        .build()
+}
+
+fn build_sourcetv_http_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
     let mut builder = reqwest::Client::builder().timeout(timeout);
     if let Ok(headers) = default_headers(DEADLOCK_STEAM_APP_ID) {
         builder = builder.default_headers(headers);
@@ -576,22 +591,39 @@ async fn discover_via_api(
         return None;
     }
 
-    let client = build_read_only_http_client(config.request_timeout).ok()?;
+    let client = build_discovery_http_client(config.request_timeout).ok()?;
 
     let active_url = format!("{base}/v1/matches/active");
-    let active_resp = client.get(&active_url).send().await.ok()?;
+    let active_resp = match client.get(&active_url).send().await {
+        Ok(resp) => resp,
+        Err(err) => {
+            eprintln!("hdi-helper: live discovery GET {active_url} failed: {err}");
+            return None;
+        }
+    };
     if !active_resp.status().is_success() {
+        eprintln!(
+            "hdi-helper: live discovery GET {active_url} returned HTTP {}",
+            active_resp.status()
+        );
         return None;
     }
-    let active_matches: Vec<ActiveMatchDto> = active_resp.json().await.ok()?;
+    let active_matches: Vec<ActiveMatchDto> = match active_resp.json().await {
+        Ok(matches) => matches,
+        Err(err) => {
+            eprintln!("hdi-helper: live discovery failed to parse {active_url}: {err}");
+            return None;
+        }
+    };
 
+    let active_count = active_matches.len();
     struct MatchedCandidate {
         match_id: u64,
         roster: Vec<(u32, u8)>,
         overlap: usize,
     }
 
-    let matching_candidates: Vec<MatchedCandidate> = active_matches
+    let mut matching_candidates: Vec<MatchedCandidate> = active_matches
         .into_iter()
         .filter_map(|m| {
             let roster = build_active_match_roster(&m.players);
@@ -608,61 +640,69 @@ async fn discover_via_api(
         .collect();
 
     if matching_candidates.is_empty() {
+        eprintln!(
+            "hdi-helper: live discovery checked {active_count} active match(es) — no roster match for {heartbeat_roster:?}"
+        );
         return None;
     }
+
+    // Rank highest overlap first (preferring full 12/12 matches), breaking ties by newest match_id.
+    matching_candidates.sort_by(|a, b| {
+        b.overlap
+            .cmp(&a.overlap)
+            .then_with(|| b.match_id.cmp(&a.match_id))
+    });
 
     let live_urls_endpoint = format!("{base}/v1/matches/live/urls");
-    let urls_resp = client.get(&live_urls_endpoint).send().await.ok()?;
-    if !urls_resp.status().is_success() {
-        return None;
-    }
-    let live_urls: Vec<LiveBroadcastUrlDto> = urls_resp.json().await.ok()?;
-
-    let url_map: HashMap<u64, String> = live_urls
-        .into_iter()
-        .filter_map(|entry| {
-            let normalized = normalize_broadcast_url(&entry.broadcast_url)?;
-            Some((entry.match_id, normalized))
-        })
-        .collect();
-
-    // Pick the candidate with the highest hero overlap (preferring full 12/12 matches),
-    // breaking ties by newest match_id.
-    struct RankedMatch {
-        overlap: usize,
-        match_id: u64,
-        broadcast_url: String,
-        roster: Vec<(u32, u8)>,
+    let mut url_map: HashMap<u64, String> = HashMap::new();
+    if let Ok(urls_resp) = client.get(&live_urls_endpoint).send().await
+        && urls_resp.status().is_success()
+        && let Ok(live_urls) = urls_resp.json::<Vec<LiveBroadcastUrlDto>>().await
+    {
+        url_map = live_urls
+            .into_iter()
+            .filter_map(|entry| {
+                let normalized = normalize_broadcast_url(&entry.broadcast_url)?;
+                Some((entry.match_id, normalized))
+            })
+            .collect();
     }
 
-    let mut best: Option<RankedMatch> = None;
-    for candidate in matching_candidates {
-        let Some(url) = url_map.get(&candidate.match_id) else {
-            continue;
-        };
-        let is_better = match &best {
-            None => true,
-            Some(prev) => {
-                candidate.overlap > prev.overlap
-                    || (candidate.overlap == prev.overlap && candidate.match_id > prev.match_id)
-            }
-        };
-        if is_better {
-            best = Some(RankedMatch {
-                overlap: candidate.overlap,
-                match_id: candidate.match_id,
+    for candidate in &matching_candidates {
+        if let Some(url) = url_map.get(&candidate.match_id) {
+            return Some(DiscoveredBroadcast {
+                match_id: Some(candidate.match_id),
                 broadcast_url: url.clone(),
-                roster: candidate.roster,
+                roster: candidate.roster.clone(),
+                origin: DiscoveryOrigin::Api,
             });
         }
     }
 
-    best.map(|chosen| DiscoveredBroadcast {
-        match_id: Some(chosen.match_id),
-        broadcast_url: chosen.broadcast_url,
-        roster: chosen.roster,
-        origin: DiscoveryOrigin::Api,
-    })
+    // Fallback: resolve the broadcast URL on demand via read-only GET /v1/matches/{match_id}/live/url
+    // for matched candidates that were not yet present in the bulk /v1/matches/live/urls cache.
+    for candidate in &matching_candidates {
+        let single_url = format!("{base}/v1/matches/{}/live/url", candidate.match_id);
+        let Ok(resp) = client.get(&single_url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(dto) = resp.json::<SingleLiveBroadcastUrlDto>().await else {
+            continue;
+        };
+        if let Some(normalized) = normalize_broadcast_url(&dto.broadcast_url) {
+            return Some(DiscoveredBroadcast {
+                match_id: Some(candidate.match_id),
+                broadcast_url: normalized,
+                roster: candidate.roster.clone(),
+                origin: DiscoveryOrigin::Api,
+            });
+        }
+    }
+
+    None
 }
 
 /// Synchronous convenience wrapper around [`discover_live_broadcast_async`].
@@ -995,6 +1035,7 @@ async fn run_stream_session(
     shared: &Arc<Mutex<LiveSharedState>>,
     stop_flag: &Arc<AtomicBool>,
     cancel_rx: &mut watch::Receiver<bool>,
+    made_progress: &mut bool,
 ) -> Result<SessionOutcome, String> {
     if *cancel_rx.borrow() || stop_flag.load(Ordering::Acquire) {
         return Ok(SessionOutcome::Cancelled);
@@ -1025,7 +1066,9 @@ async fn run_stream_session(
         match next_packet {
             None => return Ok(SessionOutcome::Ended),
             Some(Ok(_)) => match parser.run_to_end() {
-                Ok(()) => {}
+                Ok(()) => {
+                    *made_progress = true;
+                }
                 Err(ParserError::Visitor(LiveVisitorError::Cancelled)) => {
                     return Ok(SessionOutcome::Cancelled);
                 }
@@ -1048,7 +1091,7 @@ async fn stream_loop(
     stop_flag: Arc<AtomicBool>,
     mut cancel_rx: watch::Receiver<bool>,
 ) {
-    let client = match build_read_only_http_client(config.request_timeout) {
+    let client = match build_sourcetv_http_client(config.request_timeout) {
         Ok(c) => c,
         Err(err) => {
             set_shared_status(
@@ -1066,6 +1109,7 @@ async fn stream_loop(
     let mut consecutive_errors: u32 = 0;
 
     while !*cancel_rx.borrow() && !stop_flag.load(Ordering::Acquire) {
+        let mut made_progress = false;
         match run_stream_session(
             &client,
             &broadcast_url,
@@ -1073,6 +1117,7 @@ async fn stream_loop(
             &shared,
             &stop_flag,
             &mut cancel_rx,
+            &mut made_progress,
         )
         .await
         {
@@ -1081,6 +1126,10 @@ async fn stream_loop(
                 return;
             }
             Err(err) => {
+                if made_progress {
+                    consecutive_errors = 0;
+                    backoff = initial_delay;
+                }
                 consecutive_errors = consecutive_errors.saturating_add(1);
                 if consecutive_errors >= max_errors {
                     set_shared_status(
@@ -1326,6 +1375,51 @@ mod tests {
         for req in &reqs {
             assert_eq!(req.method, "GET", "discovery must only issue HTTP GET");
             assert_eq!(req.body_len, 0, "discovery GET must have empty body");
+        }
+    }
+
+    #[test]
+    fn discovery_falls_back_to_per_match_live_url_endpoint() {
+        let active_json = r#"[{
+            "match_id": 149200598,
+            "players": [
+                {"hero_id": 1, "team": 0}, {"hero_id": 2, "team": 0}, {"hero_id": 3, "team": 0},
+                {"hero_id": 4, "team": 0}, {"hero_id": 5, "team": 0}, {"hero_id": 6, "team": 0},
+                {"hero_id": 7, "team": 1}, {"hero_id": 8, "team": 1}, {"hero_id": 9, "team": 1},
+                {"hero_id": 10, "team": 1}, {"hero_id": 11, "team": 1}, {"hero_id": 12, "team": 1}
+            ]
+        }]"#;
+        let single_url_json = r#"{
+            "broadcast_url": "http://dist1-ord1.steamcontent.com/tv/149200598_1415023319",
+            "lobby_id": 102196582883467834
+        }"#;
+
+        let server = MockHttpServer::start(move |path, _| match path {
+            "/v1/matches/active" => (200, "application/json", active_json.as_bytes().to_vec()),
+            "/v1/matches/live/urls" => (200, "application/json", b"[]".to_vec()),
+            "/v1/matches/149200598/live/url" => {
+                (200, "application/json", single_url_json.as_bytes().to_vec())
+            }
+            _ => (404, "text/plain", b"not found".to_vec()),
+        });
+
+        let config = LiveDiscoveryConfig::with_api_base_url(server.base_url());
+        let found = discover_live_broadcast(&sample_roster(), &config)
+            .expect("must resolve broadcast URL via per-match /v1/matches/{id}/live/url fallback");
+
+        assert_eq!(found.match_id, Some(149200598));
+        assert_eq!(
+            found.broadcast_url,
+            "http://dist1-ord1.steamcontent.com/tv/149200598_1415023319"
+        );
+        assert_eq!(found.origin, DiscoveryOrigin::Api);
+
+        let reqs = server.recorded_requests();
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(reqs[2].path, "/v1/matches/149200598/live/url");
+        for req in &reqs {
+            assert_eq!(req.method, "GET");
+            assert_eq!(req.body_len, 0);
         }
     }
 
