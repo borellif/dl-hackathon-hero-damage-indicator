@@ -3,7 +3,7 @@ id: HDI-008
 title: "Match Source Seam & Local Replay Adapter (helper/src/source/replay.rs)"
 type: story
 epic: EPIC-04
-status: todo
+status: done
 verification_tier: tier-2
 branch: "feat/HDI-008-match-source-replay-adapter"
 blocked_by:
