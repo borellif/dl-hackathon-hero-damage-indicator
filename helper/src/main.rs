@@ -13,8 +13,9 @@ use hdi_helper::config::{CliOutcome, Config};
 use hdi_helper::engine::{HeartbeatSnapshot, HighlightEngine, SLOT_COUNT};
 use hdi_helper::heroes::HeroResolver;
 use hdi_helper::source::{
-    LiveSourceConfig, LiveSourceTvAdapter, MatchSource, ReplayFileAdapter, find_matching_replay,
-    resolve_replays_dir,
+    DiscoveryOrigin, LiveDiscoveryConfig, LiveSourceConfig, LiveSourceTvAdapter, MatchSource,
+    ReplayFileAdapter, SourceKind, discover_live_broadcast, find_matching_replay,
+    resolve_console_log_path, resolve_replays_dir,
 };
 
 /// Main pipeline tick interval (40 Hz — 4x faster than Panorama's 10 Hz `/slot` poll).
@@ -71,6 +72,7 @@ struct StepOutcome {
     active_mask: u16,
     heartbeat_received: bool,
     seek_detected: bool,
+    stale_detached_live: bool,
     clock_raw: Option<String>,
     slots_reported: usize,
     latest_roster: Option<[Option<u32>; SLOT_COUNT]>,
@@ -82,6 +84,7 @@ struct SyncSession {
     engine: HighlightEngine,
     resolver: HeroResolver,
     source: Option<Box<dyn MatchSource>>,
+    sync_offset_sec: f32,
     last_heartbeat_count: u64,
     last_heartbeat_wall_ms: Option<u64>,
     last_queried_sec: Option<f32>,
@@ -94,6 +97,7 @@ impl SyncSession {
             engine: HighlightEngine::new(config),
             resolver,
             source,
+            sync_offset_sec: config.sync_offset_ms as f32 / 1000.0,
             last_heartbeat_count: 0,
             last_heartbeat_wall_ms: None,
             last_queried_sec: None,
@@ -152,9 +156,19 @@ impl SyncSession {
         if let Some(last_hb_ms) = self.last_heartbeat_wall_ms
             && wall_time_ms.saturating_sub(last_hb_ms) >= HEARTBEAT_STALE_MS
         {
+            let mut stale_detached_live = false;
             if !self.stale_cleared {
-                self.engine.clear();
-                self.last_queried_sec = None;
+                let is_live = self
+                    .source
+                    .as_deref()
+                    .is_some_and(|src| src.metadata().kind == SourceKind::LiveSourceTv);
+                if is_live {
+                    self.detach_source();
+                    stale_detached_live = true;
+                } else {
+                    self.engine.clear();
+                    self.last_queried_sec = None;
+                }
                 self.stale_cleared = true;
             }
             bridge_state.set_active_mask(0);
@@ -162,6 +176,7 @@ impl SyncSession {
                 active_mask: 0,
                 heartbeat_received,
                 seek_detected,
+                stale_detached_live,
                 clock_raw,
                 slots_reported,
                 latest_roster,
@@ -171,16 +186,38 @@ impl SyncSession {
         if let Some(source) = self.source.as_deref()
             && let Some(curr_sec) = self.engine.effective_game_time_sec(wall_time_ms)
         {
+            // When sync_offset_ms < 0, look ahead by |sync_offset_sec| so the engine
+            // receives events in time to trigger highlights early.
+            let lookahead_sec = (-self.sync_offset_sec).max(0.0);
+            let query_end = curr_sec + lookahead_sec;
+            let is_live = source.metadata().kind == SourceKind::LiveSourceTv;
+
             let window = match self.last_queried_sec {
-                None => Some((curr_sec - INITIAL_WINDOW_EPSILON_SEC, curr_sec)),
-                Some(prev_sec) if curr_sec > prev_sec => Some((prev_sec, curr_sec)),
+                None => Some((query_end - INITIAL_WINDOW_EPSILON_SEC, query_end)),
+                Some(prev_sec) if query_end > prev_sec => Some((prev_sec, query_end)),
                 Some(_) => None,
             };
 
             if let Some((start_sec, end_sec)) = window {
                 let events = source.events_in_window(start_sec, end_sec);
                 self.engine.ingest_events(&events);
-                self.last_queried_sec = Some(curr_sec);
+                if is_live {
+                    // For live SourceTV, only advance last_queried_sec to the newest event
+                    // actually drained so 3s CDN fragments arriving slightly behind curr_sec
+                    // are never skipped.
+                    if let Some(max_event_sec) =
+                        events.iter().map(|e| e.game_time_sec).reduce(f32::max)
+                    {
+                        self.last_queried_sec = Some(
+                            self.last_queried_sec
+                                .map_or(max_event_sec, |prev| prev.max(max_event_sec)),
+                        );
+                    } else if self.last_queried_sec.is_none() {
+                        self.last_queried_sec = Some(start_sec);
+                    }
+                } else {
+                    self.last_queried_sec = Some(end_sec);
+                }
             }
         }
 
@@ -191,6 +228,7 @@ impl SyncSession {
             active_mask,
             heartbeat_received,
             seek_detected,
+            stale_detached_live: false,
             clock_raw,
             slots_reported,
             latest_roster,
@@ -374,16 +412,21 @@ fn run_helper(config: Config, stop_flag: Arc<AtomicBool>) -> ExitCode {
         match replays_dir {
             Some(ref dir) => {
                 log_status(format!(
-                    "Auto local-replay mode (100% offline): watching '{}' for matching replays.",
+                    "Auto mode: checking local replays in '{}' (offline) and live SourceTV (read-only GET) on demand.",
                     dir.display()
                 ));
             }
             None => {
-                eprintln!(
-                    "hdi-helper: warning: could not locate Deadlock's game/citadel/replays directory; pass --deadlock-dir <PATH> or --replay <FILE.dem>."
+                log_status(
+                    "Auto mode: live SourceTV discovery active (read-only GET); pass --deadlock-dir <PATH> or --replay <FILE.dem> for offline replays.",
                 );
             }
         }
+    }
+
+    let mut live_discovery_config = LiveDiscoveryConfig::default();
+    if let Some(console_log) = deadlock_dir.as_deref().and_then(resolve_console_log_path) {
+        live_discovery_config = live_discovery_config.with_console_log_path(console_log);
     }
 
     log_status("Waiting for Deadlock Spectator heartbeat (Ctrl+C to stop)...");
@@ -397,6 +440,12 @@ fn run_helper(config: Config, stop_flag: Arc<AtomicBool>) -> ExitCode {
     while !stop_flag.load(Ordering::Acquire) {
         let wall_time_ms = started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
         let outcome = session.step(&bridge_state, wall_time_ms);
+
+        if outcome.stale_detached_live {
+            active_signature = None;
+            last_failed_scan = None;
+            log_status("Spectator heartbeat stopped; detached live SourceTV stream.");
+        }
 
         if outcome.heartbeat_received {
             if !connected_logged {
@@ -415,10 +464,10 @@ fn run_helper(config: Config, stop_flag: Arc<AtomicBool>) -> ExitCode {
             }
         }
 
-        // Local-replay auto discovery (strictly offline; only active when no explicit `--replay` or `--broadcast`).
+        // Unified auto discovery (local replay first, then read-only live SourceTV discovery).
         if config.replay.is_none()
             && config.broadcast.is_none()
-            && let (Some(dir), Some(roster)) = (&replays_dir, outcome.latest_roster)
+            && let Some(roster) = outcome.latest_roster
             && roster_ready_for_auto_scan(&roster, outcome.slots_reported)
             && let Some(sig) = RosterSignature::from_heartbeat_roster(&roster)
             && active_signature.as_ref() != Some(&sig)
@@ -432,58 +481,97 @@ fn run_helper(config: Config, stop_flag: Arc<AtomicBool>) -> ExitCode {
 
             if should_scan {
                 if active_signature.is_some() {
-                    log_status("Spectated roster changed; detaching previous replay.");
+                    log_status("Spectated roster changed; detaching previous match source.");
                     session.detach_source();
                     bridge_state.set_active_mask(0);
                     active_signature = None;
                 }
 
-                match find_matching_replay(dir, &roster) {
-                    Ok(Some(candidate)) => {
-                        log_status(format!(
-                            "Matched local replay '{}' via opening-snapshot scan; indexing (100% offline)...",
-                            candidate.path.display()
-                        ));
-                        let index_start = Instant::now();
-                        match ReplayFileAdapter::from_file(&candidate.path, config.min_damage) {
-                            Ok(adapter) => {
-                                log_status(format_loaded_replay_summary(
-                                    &adapter,
-                                    index_start.elapsed(),
-                                ));
-                                session.attach_source(Box::new(adapter));
-                                active_signature = Some(sig);
-                                last_failed_scan = None;
-                            }
-                            Err(err) => {
-                                eprintln!(
-                                    "hdi-helper: failed to index matched replay '{}': {err}",
-                                    candidate.path.display()
-                                );
-                                last_failed_scan = Some((sig, wall_time_ms));
-                            }
-                        }
-                    }
-                    Ok(None) => {
-                        let first_miss = last_failed_scan
-                            .as_ref()
-                            .is_none_or(|(failed_sig, _)| failed_sig != &sig);
-                        if first_miss {
+                let mut attached = false;
+
+                if let Some(ref dir) = replays_dir {
+                    match find_matching_replay(dir, &roster) {
+                        Ok(Some(candidate)) => {
                             log_status(format!(
-                                "No matching local replay found in '{}' yet — retrying every {}s...",
-                                dir.display(),
-                                AUTO_SCAN_RETRY_MS / 1000
+                                "Matched local replay '{}' via opening-snapshot scan; indexing (100% offline)...",
+                                candidate.path.display()
                             ));
+                            let index_start = Instant::now();
+                            match ReplayFileAdapter::from_file(&candidate.path, config.min_damage) {
+                                Ok(adapter) => {
+                                    log_status(format_loaded_replay_summary(
+                                        &adapter,
+                                        index_start.elapsed(),
+                                    ));
+                                    session.attach_source(Box::new(adapter));
+                                    active_signature = Some(sig.clone());
+                                    last_failed_scan = None;
+                                    attached = true;
+                                }
+                                Err(err) => {
+                                    eprintln!(
+                                        "hdi-helper: failed to index matched replay '{}': {err}",
+                                        candidate.path.display()
+                                    );
+                                }
+                            }
                         }
-                        last_failed_scan = Some((sig, wall_time_ms));
+                        Ok(None) => {}
+                        Err(err) => {
+                            eprintln!(
+                                "hdi-helper: warning: failed to scan replays directory '{}': {err}",
+                                dir.display()
+                            );
+                        }
                     }
-                    Err(err) => {
-                        eprintln!(
-                            "hdi-helper: warning: failed to scan replays directory '{}': {err}",
-                            dir.display()
-                        );
-                        last_failed_scan = Some((sig, wall_time_ms));
+                }
+
+                if !attached
+                    && let Some(discovered) =
+                        discover_live_broadcast(&roster, &live_discovery_config)
+                {
+                    let origin_label = match discovered.origin {
+                        DiscoveryOrigin::Api => "api.deadlock-api.com",
+                        DiscoveryOrigin::ConsoleLog => "console.log",
+                        DiscoveryOrigin::ExplicitBroadcast => "--broadcast",
+                    };
+                    log_status(format!(
+                        "Discovered live match {:?} via {origin_label}: {} (sync_offset_ms={})",
+                        discovered.match_id, discovered.broadcast_url, config.sync_offset_ms
+                    ));
+                    let live_cfg =
+                        LiveSourceConfig::from_discovered(&discovered, config.min_damage);
+                    match LiveSourceTvAdapter::connect(live_cfg) {
+                        Ok(adapter) => {
+                            log_status(format!(
+                                "Streaming live SourceTV '{}' (rolling 30s ring buffer active).",
+                                adapter.broadcast_url()
+                            ));
+                            session.attach_source(Box::new(adapter));
+                            active_signature = Some(sig.clone());
+                            last_failed_scan = None;
+                            attached = true;
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "hdi-helper: failed to connect to discovered live broadcast '{}': {err}",
+                                discovered.broadcast_url
+                            );
+                        }
                     }
+                }
+
+                if !attached {
+                    let first_miss = last_failed_scan
+                        .as_ref()
+                        .is_none_or(|(failed_sig, _)| failed_sig != &sig);
+                    if first_miss {
+                        log_status(format!(
+                            "No matching local replay or live SourceTV match found yet — retrying every {}s...",
+                            AUTO_SCAN_RETRY_MS / 1000
+                        ));
+                    }
+                    last_failed_scan = Some((sig, wall_time_ms));
                 }
             }
         }
