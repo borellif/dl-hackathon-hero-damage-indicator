@@ -17,5 +17,14 @@ tokio = { version = "1", features = ["rt", "sync", "time", "net", "macros"] }
 [build-dependencies]
 protoc-bin-vendored = "3"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [dev-dependencies]
 tempfile = "3"

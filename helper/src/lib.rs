@@ -11,11 +11,13 @@
 //! - [`damage`]: Hero-vs-hero damage decoder and pause-accurate match clock (`DamageDecoder`).
 //! - [`engine`]: Pure highlight state machine (`HighlightEngine`).
 //! - [`heroes`]: Multi-locale hero identity and slot resolver (`HeroResolver`).
-//! - [`source`]: Match source seam (`MatchSource`) and local `.dem` replay adapter (`ReplayFileAdapter`).
+//! - [`orchestrator`]: Pure unified `auto` mode orchestrator and status state machine (`SessionOrchestrator`).
+//! - [`source`]: Match source seam (`MatchSource`), offline `.dem` replay adapter, and live SourceTV adapter.
 
 pub mod bridge;
 pub mod config;
 pub mod damage;
 pub mod engine;
 pub mod heroes;
+pub mod orchestrator;
 pub mod source;

@@ -29,6 +29,7 @@ pub struct Config {
     pub deadlock_dir: Option<PathBuf>,
     pub replay: Option<PathBuf>,
     pub broadcast: Option<String>,
+    pub headless: bool,
 }
 
 impl Default for Config {
@@ -41,6 +42,7 @@ impl Default for Config {
             deadlock_dir: None,
             replay: None,
             broadcast: None,
+            headless: false,
         }
     }
 }
@@ -88,6 +90,7 @@ struct CliOverrides {
     deadlock_dir: Option<PathBuf>,
     replay: Option<PathBuf>,
     broadcast: Option<String>,
+    headless: Option<bool>,
 }
 
 enum ParsedCli {
@@ -118,6 +121,7 @@ OPTIONS:
     --deadlock-dir <PATH>        Path to Deadlock installation directory
     --replay <PATH>              Path to a local .dem replay file
     --broadcast <URL>            SourceTV broadcast URL
+    --headless                   Run in terminal-only mode (default on Linux/WSL; opt-in on Windows)
 
 PRECEDENCE:
     Built-in defaults < hdi.toml (or --config) < CLI flags
@@ -215,6 +219,15 @@ impl Config {
         Ok(())
     }
 
+    /// Returns `true` when the compact native Windows status window should be opened.
+    ///
+    /// On Linux/WSL this is always `false`; on Windows it is `true` unless `--headless`
+    /// (or `headless = true` in `hdi.toml`) is configured.
+    #[must_use]
+    pub const fn should_use_status_window(&self) -> bool {
+        cfg!(windows) && !self.headless
+    }
+
     /// Formats a human-readable startup summary of all active configuration fields.
     pub fn format_summary(&self) -> String {
         let deadlock_dir = self
@@ -238,7 +251,8 @@ hdi-helper {} initialized (Spectator-only mode; 127.0.0.1 loopback bridge, no me
   sync_offset_ms: {}
   deadlock_dir  : {}
   replay        : {}
-  broadcast     : {}",
+  broadcast     : {}
+  headless      : {}",
             env!("CARGO_PKG_VERSION"),
             self.port,
             self.min_damage,
@@ -247,6 +261,7 @@ hdi-helper {} initialized (Spectator-only mode; 127.0.0.1 loopback bridge, no me
             deadlock_dir,
             replay,
             broadcast,
+            self.headless,
         )
     }
 
@@ -423,6 +438,30 @@ hdi-helper {} initialized (Spectator-only mode; 127.0.0.1 loopback bridge, no me
                     }
                 };
                 self.broadcast = Some(s);
+            }
+            "headless" => {
+                let raw_bool = match value {
+                    TomlValue::Unquoted(s) => s,
+                    TomlValue::String(_) => {
+                        return Err(ConfigError::Toml {
+                            line,
+                            message: "'headless' expects a boolean (true or false), got string"
+                                .to_string(),
+                        });
+                    }
+                };
+                match raw_bool.as_str() {
+                    "true" => self.headless = true,
+                    "false" => self.headless = false,
+                    _ => {
+                        return Err(ConfigError::Toml {
+                            line,
+                            message: format!(
+                                "invalid boolean '{raw_bool}' for 'headless' (expected true or false)"
+                            ),
+                        });
+                    }
+                }
             }
             _ => {
                 return Err(ConfigError::Toml {
@@ -614,6 +653,9 @@ where
         }
 
         match arg {
+            "--headless" => {
+                overrides.headless = Some(true);
+            }
             "--config" => {
                 let val = next_cli_os(&mut iter, "--config")?;
                 if val.is_empty() {
@@ -712,6 +754,11 @@ fn apply_cli_flag_str(
         "--broadcast" => {
             overrides.broadcast = Some(val.to_string());
         }
+        "--headless" => {
+            return Err(ConfigError::Cli(
+                "'--headless' is a boolean switch and does not take a value".to_string(),
+            ));
+        }
         other => {
             return Err(ConfigError::Cli(format!("unknown flag '{other}'")));
         }
@@ -742,6 +789,9 @@ fn apply_cli_overrides(config: &mut Config, overrides: CliOverrides) {
     if let Some(broadcast) = overrides.broadcast {
         config.broadcast = Some(broadcast);
     }
+    if let Some(headless) = overrides.headless {
+        config.headless = headless;
+    }
 }
 
 #[cfg(test)]
@@ -760,6 +810,8 @@ mod tests {
         assert!(cfg.deadlock_dir.is_none());
         assert!(cfg.replay.is_none());
         assert!(cfg.broadcast.is_none());
+        assert!(!cfg.headless);
+        assert_eq!(cfg.should_use_status_window(), cfg!(windows));
         assert!(cfg.validate().is_ok());
     }
 
@@ -1012,5 +1064,46 @@ mod tests {
         assert!(Config::load(None, ["a.dem", "--replay", "b.dem"]).is_err());
         assert!(Config::load(None, ["a.dem", "--replay=b.dem"]).is_err());
         assert!(Config::load(None, ["not-a-replay.txt"]).is_err());
+    }
+
+    #[test]
+    fn cli_parses_headless_and_all_supported_flags() {
+        let dir = tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("custom.toml");
+        fs::write(&cfg_path, "headless = false\nport = 18791\n").expect("write custom toml");
+        let cfg_str = cfg_path.to_string_lossy().into_owned();
+
+        let outcome = Config::load(
+            None,
+            [
+                "--headless",
+                "--config",
+                &cfg_str,
+                "--port",
+                "19876",
+                "--sync-offset-ms",
+                "-120",
+                "--broadcast",
+                "http://127.0.0.1:8080/tv",
+                "/replays/135966048.dem",
+            ],
+        )
+        .expect("all supported flags must parse");
+
+        let CliOutcome::Run(cfg) = outcome else {
+            panic!("expected Run outcome");
+        };
+        assert!(cfg.headless);
+        assert!(!cfg.should_use_status_window());
+        assert_eq!(cfg.port, 19876);
+        assert_eq!(cfg.sync_offset_ms, -120);
+        assert_eq!(cfg.broadcast.as_deref(), Some("http://127.0.0.1:8080/tv"));
+        assert_eq!(cfg.replay, Some(PathBuf::from("/replays/135966048.dem")));
+
+        let toml_headless = Config::from_toml_str("headless = true\n").expect("toml headless");
+        assert!(toml_headless.headless);
+        assert!(Config::from_toml_str("headless = \"true\"\n").is_err());
+        assert!(Config::from_toml_str("headless = maybe\n").is_err());
+        assert!(Config::load(None, ["--headless=true"]).is_err());
     }
 }
