@@ -45,7 +45,9 @@ pub const TRANSPARENT_1X1_PNG: &[u8] = &[
 const WORKER_THREADS: usize = 24;
 const MAX_QUEUED_CONNECTIONS: usize = 128;
 const MAX_REQUEST_BYTES: usize = 8192;
+const MAX_KEEPALIVE_REQUESTS: usize = 100;
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
+const KEEPALIVE_IDLE_TIMEOUT: Duration = Duration::from_millis(250);
 const GRACEFUL_DRAIN_TIMEOUT: Duration = Duration::from_millis(30);
 const SHUTDOWN_WAKE_TIMEOUT: Duration = Duration::from_millis(200);
 
@@ -54,6 +56,13 @@ Content-Type: image/png\r\n\
 Content-Length: 68\r\n\
 Cache-Control: no-store\r\n\
 Connection: close\r\n\
+\r\n";
+
+const OK_PNG_KEEPALIVE_HEADERS: &[u8] = b"HTTP/1.1 200 OK\r\n\
+Content-Type: image/png\r\n\
+Content-Length: 68\r\n\
+Cache-Control: no-store\r\n\
+Connection: keep-alive\r\n\
 \r\n";
 
 const _: () = assert!(TRANSPARENT_1X1_PNG.len() == 68);
@@ -73,13 +82,38 @@ const fn build_ok_png_response() -> [u8; OK_PNG_HEADERS.len() + TRANSPARENT_1X1_
     out
 }
 
+const fn build_ok_png_keepalive_response()
+-> [u8; OK_PNG_KEEPALIVE_HEADERS.len() + TRANSPARENT_1X1_PNG.len()] {
+    let mut out = [0u8; OK_PNG_KEEPALIVE_HEADERS.len() + TRANSPARENT_1X1_PNG.len()];
+    let mut i = 0;
+    while i < OK_PNG_KEEPALIVE_HEADERS.len() {
+        out[i] = OK_PNG_KEEPALIVE_HEADERS[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < TRANSPARENT_1X1_PNG.len() {
+        out[OK_PNG_KEEPALIVE_HEADERS.len() + j] = TRANSPARENT_1X1_PNG[j];
+        j += 1;
+    }
+    out
+}
+
 const OK_PNG_RESPONSE: [u8; OK_PNG_HEADERS.len() + TRANSPARENT_1X1_PNG.len()] =
     build_ok_png_response();
+
+const OK_PNG_KEEPALIVE_RESPONSE: [u8; OK_PNG_KEEPALIVE_HEADERS.len() + TRANSPARENT_1X1_PNG.len()] =
+    build_ok_png_keepalive_response();
 
 const NOT_FOUND_RESPONSE: &[u8] = b"HTTP/1.1 404 Not Found\r\n\
 Content-Length: 0\r\n\
 Cache-Control: no-store\r\n\
 Connection: close\r\n\
+\r\n";
+
+const NOT_FOUND_KEEPALIVE_RESPONSE: &[u8] = b"HTTP/1.1 404 Not Found\r\n\
+Content-Length: 0\r\n\
+Cache-Control: no-store\r\n\
+Connection: keep-alive\r\n\
 \r\n";
 
 const METHOD_NOT_ALLOWED_RESPONSE: &[u8] = b"HTTP/1.1 405 Method Not Allowed\r\n\
@@ -123,6 +157,8 @@ pub struct BridgeState {
     active_mask: AtomicU16,
     latest_heartbeat: RwLock<Option<Heartbeat>>,
     heartbeat_count: AtomicU64,
+    slot_200_count: AtomicU64,
+    slot_404_count: AtomicU64,
 }
 
 impl BridgeState {
@@ -202,6 +238,16 @@ impl BridgeState {
     /// Returns the total number of `/heartbeat` requests received since creation.
     pub fn heartbeat_count(&self) -> u64 {
         self.heartbeat_count.load(Ordering::Acquire)
+    }
+
+    /// Returns the total number of `/slot/{0..11}` requests answered with `200 OK`.
+    pub fn slot_200_count(&self) -> u64 {
+        self.slot_200_count.load(Ordering::Acquire)
+    }
+
+    /// Returns the total number of `/slot/{0..11}` requests answered with `404 Not Found`.
+    pub fn slot_404_count(&self) -> u64 {
+        self.slot_404_count.load(Ordering::Acquire)
     }
 }
 
@@ -435,11 +481,12 @@ impl BridgeServer {
         for worker_idx in 0..WORKER_THREADS {
             let worker_queue = Arc::clone(&queue);
             let worker_state = Arc::clone(&state);
+            let worker_shutdown = Arc::clone(&shutdown);
             let handle = thread::Builder::new()
                 .name(format!("hdi-bridge-worker-{worker_idx}"))
                 .spawn(move || {
                     while let Some(stream) = worker_queue.pop() {
-                        handle_connection(stream, &worker_state);
+                        handle_connection(stream, &worker_state, &worker_shutdown);
                     }
                 })?;
             workers.push(handle);
@@ -542,66 +589,147 @@ enum RequestRead {
     Head(String),
 }
 
-fn handle_connection(mut stream: TcpStream, state: &BridgeState) {
+enum RouteOutcome {
+    OkPng,
+    NotFound,
+    MethodNotAllowed,
+    BadRequest,
+}
+
+fn handle_connection(mut stream: TcpStream, state: &BridgeState, shutdown: &AtomicBool) {
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
 
-    let response = match read_http_request_head(&mut stream) {
-        Ok(RequestRead::Empty) => return,
-        Ok(RequestRead::TooLarge) => BAD_REQUEST_RESPONSE,
-        Ok(RequestRead::Head(head)) => route_request(&head, state),
-        Err(_) => return,
-    };
+    let mut buf = [0u8; MAX_REQUEST_BYTES];
+    let mut buffered_len = 0usize;
 
-    let _ = stream.write_all(response);
-    let _ = stream.flush();
-    // Full Winsock graceful shutdown: half-close write side (FIN) and wait briefly
-    // for the peer's EOF before `closesocket()` so Windows never sends an abortive
-    // TCP RST while Panorama's Image loader is still reading the 68-byte PNG body.
-    let _ = stream.shutdown(Shutdown::Write);
-    let _ = stream.set_read_timeout(Some(GRACEFUL_DRAIN_TIMEOUT));
-    let mut discard = [0u8; 512];
-    let mut drained = 0usize;
-    while drained < MAX_REQUEST_BYTES {
-        match stream.read(&mut discard) {
-            Ok(0) => break,
-            Ok(n) => drained += n,
-            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            Err(_) => break,
+    for req_idx in 0..MAX_KEEPALIVE_REQUESTS {
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        let read_timeout = if req_idx == 0 {
+            IO_TIMEOUT
+        } else {
+            KEEPALIVE_IDLE_TIMEOUT
+        };
+        let _ = stream.set_read_timeout(Some(read_timeout));
+
+        let (outcome, keep_alive) =
+            match read_http_request_head(&mut stream, &mut buf, &mut buffered_len) {
+                Ok(RequestRead::Empty) => return,
+                Ok(RequestRead::TooLarge) => (RouteOutcome::BadRequest, false),
+                Ok(RequestRead::Head(head)) => {
+                    let outcome = route_request(&head, state);
+                    let can_keep_alive =
+                        matches!(outcome, RouteOutcome::OkPng | RouteOutcome::NotFound)
+                            && wants_keep_alive(&head)
+                            && !shutdown.load(Ordering::Acquire)
+                            && req_idx + 1 < MAX_KEEPALIVE_REQUESTS;
+                    (outcome, can_keep_alive)
+                }
+                Err(_) => return,
+            };
+
+        let response: &[u8] = match (outcome, keep_alive) {
+            (RouteOutcome::OkPng, true) => &OK_PNG_KEEPALIVE_RESPONSE,
+            (RouteOutcome::OkPng, false) => &OK_PNG_RESPONSE,
+            (RouteOutcome::NotFound, true) => NOT_FOUND_KEEPALIVE_RESPONSE,
+            (RouteOutcome::NotFound, false) => NOT_FOUND_RESPONSE,
+            (RouteOutcome::MethodNotAllowed, _) => METHOD_NOT_ALLOWED_RESPONSE,
+            (RouteOutcome::BadRequest, _) => BAD_REQUEST_RESPONSE,
+        };
+
+        if stream.write_all(response).is_err() || stream.flush().is_err() {
+            return;
+        }
+
+        if !keep_alive {
+            // Full Winsock graceful shutdown for Connection: close responses.
+            let _ = stream.shutdown(Shutdown::Write);
+            let _ = stream.set_read_timeout(Some(GRACEFUL_DRAIN_TIMEOUT));
+            let mut discard = [0u8; 512];
+            let mut drained = 0usize;
+            while drained < MAX_REQUEST_BYTES {
+                match stream.read(&mut discard) {
+                    Ok(0) => break,
+                    Ok(n) => drained += n,
+                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            return;
         }
     }
 }
 
-fn read_http_request_head(stream: &mut TcpStream) -> io::Result<RequestRead> {
-    let mut buf = [0u8; MAX_REQUEST_BYTES];
-    let mut len = 0usize;
-
+fn read_http_request_head(
+    stream: &mut TcpStream,
+    buf: &mut [u8; MAX_REQUEST_BYTES],
+    buffered_len: &mut usize,
+) -> io::Result<RequestRead> {
     loop {
-        match stream.read(&mut buf[len..]) {
+        if let Some(end) = find_header_end(&buf[..*buffered_len]) {
+            let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+            let remaining = *buffered_len - end;
+            if remaining > 0 {
+                buf.copy_within(end..*buffered_len, 0);
+            }
+            *buffered_len = remaining;
+            return Ok(RequestRead::Head(head));
+        }
+        if *buffered_len >= buf.len() {
+            *buffered_len = 0;
+            return Ok(RequestRead::TooLarge);
+        }
+
+        match stream.read(&mut buf[*buffered_len..]) {
             Ok(0) => {
-                if len == 0 {
+                if *buffered_len == 0 {
                     return Ok(RequestRead::Empty);
                 }
-                return Ok(RequestRead::Head(
-                    String::from_utf8_lossy(&buf[..len]).into_owned(),
-                ));
+                let head = String::from_utf8_lossy(&buf[..*buffered_len]).into_owned();
+                *buffered_len = 0;
+                return Ok(RequestRead::Head(head));
             }
             Ok(n) => {
-                len += n;
-                if let Some(end) = find_header_end(&buf[..len]) {
-                    return Ok(RequestRead::Head(
-                        String::from_utf8_lossy(&buf[..end]).into_owned(),
-                    ));
-                }
-                if len >= buf.len() {
-                    return Ok(RequestRead::TooLarge);
-                }
+                *buffered_len += n;
             }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
             Err(err) => return Err(err),
         }
     }
+}
+
+fn wants_keep_alive(request_head: &str) -> bool {
+    let mut lines = request_head.lines();
+    let Some(first_line) = lines.next() else {
+        return false;
+    };
+    let is_http_11 = first_line
+        .trim_end_matches('\r')
+        .split_whitespace()
+        .nth(2)
+        .is_some_and(|v| v == "HTTP/1.1");
+
+    let mut has_keep_alive = false;
+    for line in lines {
+        let trimmed = line.trim_end_matches('\r');
+        if let Some((name, value)) = trimmed.split_once(':')
+            && name.trim().eq_ignore_ascii_case("connection")
+        {
+            for token in value.split(',') {
+                let tok = token.trim();
+                if tok.eq_ignore_ascii_case("close") {
+                    return false;
+                }
+                if tok.eq_ignore_ascii_case("keep-alive") {
+                    has_keep_alive = true;
+                }
+            }
+        }
+    }
+
+    is_http_11 || has_keep_alive
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
@@ -616,27 +744,27 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     None
 }
 
-fn route_request(request_head: &str, state: &BridgeState) -> &'static [u8] {
+fn route_request(request_head: &str, state: &BridgeState) -> RouteOutcome {
     let Some(raw_first_line) = request_head.lines().next() else {
-        return BAD_REQUEST_RESPONSE;
+        return RouteOutcome::BadRequest;
     };
     let first_line = raw_first_line.trim_end_matches('\r');
     let mut parts = first_line.split_whitespace();
     let Some(method) = parts.next() else {
-        return BAD_REQUEST_RESPONSE;
+        return RouteOutcome::BadRequest;
     };
     let Some(target) = parts.next() else {
-        return BAD_REQUEST_RESPONSE;
+        return RouteOutcome::BadRequest;
     };
     let Some(version) = parts.next() else {
-        return BAD_REQUEST_RESPONSE;
+        return RouteOutcome::BadRequest;
     };
     if !version.starts_with("HTTP/") || parts.next().is_some() {
-        return BAD_REQUEST_RESPONSE;
+        return RouteOutcome::BadRequest;
     }
 
     if method != "GET" {
-        return METHOD_NOT_ALLOWED_RESPONSE;
+        return RouteOutcome::MethodNotAllowed;
     }
 
     let without_fragment = target.split_once('#').map_or(target, |(before, _)| before);
@@ -647,17 +775,19 @@ fn route_request(request_head: &str, state: &BridgeState) -> &'static [u8] {
     if path == "/heartbeat" {
         let heartbeat = parse_heartbeat_query(query, Instant::now());
         state.record_heartbeat(heartbeat);
-        return &OK_PNG_RESPONSE;
+        return RouteOutcome::OkPng;
     }
 
     if let Some(slot_index) = parse_slot_index(path) {
         if state.is_slot_active(slot_index) {
-            return &OK_PNG_RESPONSE;
+            state.slot_200_count.fetch_add(1, Ordering::Relaxed);
+            return RouteOutcome::OkPng;
         }
-        return NOT_FOUND_RESPONSE;
+        state.slot_404_count.fetch_add(1, Ordering::Relaxed);
+        return RouteOutcome::NotFound;
     }
 
-    NOT_FOUND_RESPONSE
+    RouteOutcome::NotFound
 }
 
 fn parse_slot_index(path: &str) -> Option<usize> {
@@ -1259,5 +1389,41 @@ mod tests {
             teardown_start.elapsed() < Duration::from_secs(2),
             "subsequent server.shutdown() should complete promptly"
         );
+    }
+
+    #[test]
+    fn keep_alive_serves_multiple_requests_on_single_connection() {
+        let state = Arc::new(BridgeState::new());
+        state.set_slot_active(4, true);
+        let server = BridgeServer::bind(0, Arc::clone(&state)).expect("bind loopback");
+        let addr = server.local_addr();
+
+        let mut stream =
+            TcpStream::connect_timeout(&addr, Duration::from_secs(2)).expect("connect keep-alive");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("set read timeout");
+
+        // Pipeline two HTTP/1.1 requests on a single TCP connection (second with Connection: close).
+        let combined = format!(
+            "GET /slot/4?t=1 HTTP/1.1\r\nHost: {addr}\r\nConnection: keep-alive\r\n\r\n\
+             GET /slot/5?t=2 HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(combined.as_bytes()).expect("write");
+        stream.flush().expect("flush");
+
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).expect("read both responses");
+        let expected_len = OK_PNG_KEEPALIVE_RESPONSE.len() + NOT_FOUND_RESPONSE.len();
+        assert_eq!(raw.len(), expected_len);
+        assert_eq!(
+            &raw[..OK_PNG_KEEPALIVE_RESPONSE.len()],
+            &OK_PNG_KEEPALIVE_RESPONSE
+        );
+        assert_eq!(&raw[OK_PNG_KEEPALIVE_RESPONSE.len()..], NOT_FOUND_RESPONSE);
+        assert_eq!(state.slot_200_count(), 1);
+        assert_eq!(state.slot_404_count(), 1);
+
+        server.shutdown();
     }
 }

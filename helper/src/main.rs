@@ -390,9 +390,27 @@ fn run_helper_loop(
 
     let started_at = Instant::now();
     let mut exit_code = ExitCode::SUCCESS;
+    let mut last_telemetry_ms: u64 = 0;
+    let mut last_telemetry_counts: (u64, u64, u64) = (0, 0, 0);
 
     while !stop_flag.load(Ordering::Acquire) {
         let wall_time_ms = started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+
+        if !gui_mode && wall_time_ms.saturating_sub(last_telemetry_ms) >= 5_000 {
+            last_telemetry_ms = wall_time_ms;
+            let counts = (
+                bridge_state.slot_200_count(),
+                bridge_state.slot_404_count(),
+                bridge_state.heartbeat_count(),
+            );
+            if counts != last_telemetry_counts {
+                last_telemetry_counts = counts;
+                log_status(format!(
+                    "Bridge telemetry: /slot 200={}, 404={}, /heartbeat={}",
+                    counts.0, counts.1, counts.2
+                ));
+            }
+        }
 
         while let Ok(job_result) = res_rx.try_recv() {
             let is_fatal_explicit_error = !gui_mode
@@ -514,7 +532,9 @@ mod tests {
 
     fn http_get_status(port: u16, path_and_query: &str) -> u16 {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect bridge");
-        let req = format!("GET {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let req = format!(
+            "GET {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
         stream.write_all(req.as_bytes()).expect("write request");
         let mut resp = Vec::new();
         stream.read_to_end(&mut resp).expect("read response");
