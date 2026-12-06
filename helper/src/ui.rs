@@ -235,12 +235,16 @@ mod win32 {
         let right = client.right - pad_x;
 
         // Top row: App title + mode badge.
+        let header_title = format!(
+            "Deadlock Hero Damage Indicator  v{}",
+            env!("CARGO_PKG_VERSION")
+        );
         unsafe {
             draw_text_line(
                 hdc,
                 title_font,
                 COLOR_TEXT_SECONDARY,
-                "Deadlock Hero Damage Indicator",
+                &header_title,
                 RECT {
                     left: pad_x,
                     top: 16,
@@ -453,7 +457,12 @@ mod win32 {
     pub(super) fn run(sink: Arc<StatusSink>, stop_flag: Arc<AtomicBool>) -> Result<(), String> {
         let hinstance = unsafe { GetModuleHandleW(ptr::null()) };
         let class_name = to_wide("HdiHelperStatusWindow");
-        let title = to_wide("Deadlock Hero Damage Indicator");
+        let window_title = format!(
+            "Deadlock Hero Damage Indicator — v{} ({})",
+            env!("CARGO_PKG_VERSION"),
+            env!("HDI_BUILD_ID")
+        );
+        let title = to_wide(&window_title);
 
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,

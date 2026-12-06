@@ -42,10 +42,11 @@ pub const TRANSPARENT_1X1_PNG: &[u8] = &[
     0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
-const WORKER_THREADS: usize = 8;
+const WORKER_THREADS: usize = 24;
 const MAX_QUEUED_CONNECTIONS: usize = 128;
 const MAX_REQUEST_BYTES: usize = 8192;
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
+const GRACEFUL_DRAIN_TIMEOUT: Duration = Duration::from_millis(30);
 const SHUTDOWN_WAKE_TIMEOUT: Duration = Duration::from_millis(200);
 
 const OK_PNG_HEADERS: &[u8] = b"HTTP/1.1 200 OK\r\n\
@@ -546,29 +547,28 @@ fn handle_connection(mut stream: TcpStream, state: &BridgeState) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
 
-    let (response, drain_excess) = match read_http_request_head(&mut stream) {
+    let response = match read_http_request_head(&mut stream) {
         Ok(RequestRead::Empty) => return,
-        Ok(RequestRead::TooLarge) => (BAD_REQUEST_RESPONSE, true),
-        Ok(RequestRead::Head(head)) => (route_request(&head, state), false),
+        Ok(RequestRead::TooLarge) => BAD_REQUEST_RESPONSE,
+        Ok(RequestRead::Head(head)) => route_request(&head, state),
         Err(_) => return,
     };
 
     let _ = stream.write_all(response);
     let _ = stream.flush();
-    // Graceful TCP half-close (FIN) so Winsock never sends an abrupt RST before
-    // Panorama finishes reading the 68-byte PNG response body.
+    // Full Winsock graceful shutdown: half-close write side (FIN) and wait briefly
+    // for the peer's EOF before `closesocket()` so Windows never sends an abortive
+    // TCP RST while Panorama's Image loader is still reading the 68-byte PNG body.
     let _ = stream.shutdown(Shutdown::Write);
-
-    if drain_excess {
-        // Briefly drain remaining unread bytes so the peer receives the 400 response cleanly.
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(25)));
-        let mut discard = [0u8; 1024];
-        let mut drained = 0usize;
-        while drained < MAX_REQUEST_BYTES {
-            match stream.read(&mut discard) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => drained += n,
-            }
+    let _ = stream.set_read_timeout(Some(GRACEFUL_DRAIN_TIMEOUT));
+    let mut discard = [0u8; 512];
+    let mut drained = 0usize;
+    while drained < MAX_REQUEST_BYTES {
+        match stream.read(&mut discard) {
+            Ok(0) => break,
+            Ok(n) => drained += n,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
         }
     }
 }
