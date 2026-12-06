@@ -3,7 +3,7 @@ id: HDI-012
 title: "GitHub Actions Windows Release Workflow & SHA-256 Checksums"
 type: story
 epic: EPIC-05
-status: todo
+status: done
 verification_tier: tier-1
 branch: feat/HDI-012-github-actions-release-workflow
 blocked_by: [HDI-002, HDI-011]
