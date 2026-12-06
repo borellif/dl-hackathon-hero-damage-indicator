@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -104,6 +106,28 @@ class ReleaseBundleChecksumTests(unittest.TestCase):
             with self.assertRaisesRegex(vrb.ReleaseBundleError, "asset mismatch"):
                 vrb.verify_dist_bundle(dist)
 
+    def test_empty_asset_duplicate_and_non_utf8_checksums_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            (dist / vrb.HELPER_ASSET_NAME).write_bytes(b"")
+            pack_vpk.pack_directory(COMPILED_MOD_DIR, dist / vrb.VPK_ASSET_NAME)
+            with self.assertRaisesRegex(vrb.ReleaseBundleError, "asset is empty"):
+                vrb.generate_checksums(dist)
+
+            (dist / vrb.HELPER_ASSET_NAME).write_bytes(b"MZ-valid")
+            vrb.generate_checksums(dist)
+            exe_hash = vrb.compute_sha256(dist / vrb.HELPER_ASSET_NAME)
+            (dist / vrb.CHECKSUMS_ASSET_NAME).write_text(
+                f"{exe_hash}  {vrb.HELPER_ASSET_NAME}\n{exe_hash}  {vrb.HELPER_ASSET_NAME}\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(vrb.ReleaseBundleError, "Duplicate filename"):
+                vrb.verify_dist_bundle(dist)
+
+            (dist / vrb.CHECKSUMS_ASSET_NAME).write_bytes(b"\xff\xfe\x00invalid-utf8")
+            with self.assertRaisesRegex(vrb.ReleaseBundleError, "Failed to read checksums"):
+                vrb.verify_dist_bundle(dist)
+
 
 class ReleaseBundleVpkTests(unittest.TestCase):
     def test_valid_compiled_vpk_passes(self) -> None:
@@ -188,20 +212,42 @@ class ReleaseWorkflowValidationTests(unittest.TestCase):
             with self.assertRaisesRegex(vrb.ReleaseBundleError, "missing required asset"):
                 vrb.verify_release_workflow(wf)
 
+    def test_workflow_hardening_negative_cases(self) -> None:
+        base = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
+        cases = (
+            (base.replace("contents: write", "write-all").replace("permissions:\n  write-all", "permissions: write-all"), "write-all"),
+            (base + "\n# ghp_0123456789abcdefghijklmnopqrstuvwxyz\n", "Hardcoded token"),
+            (base + "\n# https://example.com/leak\n", "Unexpected network URL"),
+            (base.replace("  push:", "\tpush:"), "tab indentation"),
+            (base.replace("$PSNativeCommandUseErrorActionPreference = $true", "# disabled"), "PSNativeCommandUseErrorActionPreference"),
+            (base.replace("github.event_name == 'push' && ", ""), "push events"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for idx, (mutated, pattern) in enumerate(cases):
+                wf = Path(tmp) / f"release_{idx}.yml"
+                wf.write_text(mutated, encoding="utf-8")
+                with self.assertRaisesRegex(vrb.ReleaseBundleError, pattern):
+                    vrb.verify_release_workflow(wf)
+
     def test_cli_exit_codes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp)
             (dist / vrb.HELPER_ASSET_NAME).write_bytes(b"MZ-cli-test")
             pack_vpk.pack_directory(COMPILED_MOD_DIR, dist / vrb.VPK_ASSET_NAME)
 
-            self.assertEqual(vrb.main(["--generate-sums", str(dist)]), 0)
-            self.assertEqual(vrb.main(["--verify-dist", str(dist)]), 0)
-            self.assertEqual(vrb.main(["--check-workflow", str(RELEASE_WORKFLOW_PATH)]), 0)
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                self.assertEqual(vrb.main([]), 2)
+                self.assertEqual(vrb.main(["--generate-sums", str(dist)]), 0)
+                self.assertEqual(vrb.main(["--verify-vpk", str(dist / vrb.VPK_ASSET_NAME)]), 0)
+                self.assertEqual(vrb.main(["--verify-dist", str(dist)]), 0)
+                self.assertEqual(vrb.main(["--check-workflow", str(RELEASE_WORKFLOW_PATH)]), 0)
 
-            # Mutate 1 byte -> non-zero exit code.
-            exe = dist / vrb.HELPER_ASSET_NAME
-            exe.write_bytes(b"MZ-cli-tampered")
-            self.assertEqual(vrb.main(["--verify-dist", str(dist)]), 1)
+                # Mutate 1 byte -> non-zero exit code.
+                exe = dist / vrb.HELPER_ASSET_NAME
+                exe.write_bytes(b"MZ-cli-tampered")
+                self.assertEqual(vrb.main(["--verify-dist", str(dist)]), 1)
 
 
 if __name__ == "__main__":

@@ -101,13 +101,15 @@ def parse_checksums_file(sums_path: Path | str) -> dict[str, str]:
     if not path.is_file():
         raise ReleaseBundleError(f"Checksums file does not exist: {path}")
 
-    raw_text = path.read_text(encoding="utf-8")
-    lines = [line for line in raw_text.splitlines() if line.strip() != ""]
-    if not lines:
-        raise ReleaseBundleError(f"Checksums file is empty: {path}")
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError) as exc:
+        raise ReleaseBundleError(f"Failed to read checksums file {path}: {exc}") from exc
 
     parsed: dict[str, str] = {}
-    for line_no, line in enumerate(lines, start=1):
+    for line_no, line in enumerate(raw_text.splitlines(), start=1):
+        if line.strip() == "":
+            continue
         match = _SHA256_LINE_RE.match(line)
         if not match:
             raise ReleaseBundleError(
@@ -120,6 +122,9 @@ def parse_checksums_file(sums_path: Path | str) -> dict[str, str]:
         if filename in parsed:
             raise ReleaseBundleError(f"Duplicate filename in SHA256SUMS.txt: {filename!r}")
         parsed[filename] = digest
+
+    if not parsed:
+        raise ReleaseBundleError(f"Checksums file is empty: {path}")
 
     return parsed
 
@@ -207,11 +212,18 @@ def verify_release_workflow(workflow_path: Path | str) -> None:
     if not path.is_file():
         raise ReleaseBundleError(f"Release workflow file does not exist: {path}")
 
-    raw_text = path.read_text(encoding="utf-8")
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError) as exc:
+        raise ReleaseBundleError(f"Failed to read workflow file {path}: {exc}") from exc
     if not raw_text.strip():
         raise ReleaseBundleError(f"Release workflow file is empty: {path}")
     if "\t" in raw_text:
         raise ReleaseBundleError(f"Release workflow contains tab indentation: {path}")
+
+    active_text = "\n".join(
+        line for line in raw_text.splitlines() if not line.lstrip().startswith("#")
+    )
 
     # Optional full YAML parse when PyYAML is available in the environment.
     try:
@@ -254,15 +266,19 @@ def verify_release_workflow(workflow_path: Path | str) -> None:
     if not re.search(r"(?m)^\s+runs-on:\s*windows-latest\s*$", raw_text):
         raise ReleaseBundleError("Release job must run on 'windows-latest'")
 
-    # Validate exact 3 release assets appear in the workflow.
+    # Validate exact 3 release assets appear in non-comment workflow lines.
     for asset_name in ALL_RELEASE_ASSETS:
-        if asset_name not in raw_text:
+        if asset_name not in active_text:
             raise ReleaseBundleError(
                 f"Release workflow missing required asset filename: {asset_name!r}"
             )
 
-    # Validate VPK packaging, checksum generation/verification, and release/dry-run guards.
+    # Validate VPK packaging, fail-fast pwsh, checksum generation/verification, and guards.
     required_snippets = (
+        (
+            "$PSNativeCommandUseErrorActionPreference = $true",
+            "Workflow pwsh steps must enable $PSNativeCommandUseErrorActionPreference = $true",
+        ),
         ("tools/pack_vpk.py", "Workflow must pack hero_damage_indicator.vpk via tools/pack_vpk.py"),
         (
             "tools/verify_release_bundle.py --generate-sums",
@@ -277,12 +293,12 @@ def verify_release_workflow(workflow_path: Path | str) -> None:
             "Workflow must guard dry-run artifact upload to workflow_dispatch",
         ),
         (
-            "startsWith(github.ref, 'refs/tags/v')",
-            "Workflow must guard GitHub Release publishing to refs/tags/v*",
+            "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')",
+            "Workflow must guard GitHub Release publishing to push events on refs/tags/v*",
         ),
     )
     for snippet, error_msg in required_snippets:
-        if snippet not in raw_text:
+        if snippet not in active_text:
             raise ReleaseBundleError(error_msg)
 
 
