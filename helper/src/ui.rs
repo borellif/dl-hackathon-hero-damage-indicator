@@ -107,16 +107,16 @@ mod win32 {
         CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE,
         DT_WORDBREAK, DeleteObject, DrawTextW, Ellipse, EndPaint, FF_DONTCARE, FW_BOLD, FW_NORMAL,
         FW_SEMIBOLD, FillRect, HDC, HFONT, InvalidateRect, LineTo, MoveToEx, OUT_DEFAULT_PRECIS,
-        PAINTSTRUCT, PS_SOLID, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+        PAINTSTRUCT, PS_SOLID, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
         GWLP_USERDATA, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IDC_ARROW,
         KillTimer, LoadCursorW, MSG, PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN,
-        SW_SHOW, SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage, UpdateWindow, WM_APP,
-        WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WM_TIMER, WNDCLASSW, WS_CAPTION,
-        WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+        SW_SHOW, SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_APP, WM_CLOSE,
+        WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX,
+        WS_OVERLAPPED, WS_SYSMENU,
     };
 
     use super::StatusSink;
