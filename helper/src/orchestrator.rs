@@ -27,7 +27,7 @@ pub const INITIAL_WINDOW_EPSILON_SEC: f32 = 0.001;
 
 /// Minimum resolved Hero IDs required in a full 12-slot match before triggering
 /// an `auto` match-discovery scan.
-pub const MIN_FULL_ROSTER_RESOLVED: usize = 10;
+pub const MIN_FULL_ROSTER_RESOLVED: usize = 8;
 
 /// High-level launch mode derived from [`Config`].
 #[derive(Debug, Clone, PartialEq, Eq)]

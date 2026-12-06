@@ -238,6 +238,36 @@ const BUILTIN_PLAYABLE_HEROES: &[BuiltinHero] = &[
         internal_key: "hero_unicorn",
         display_name: "Celeste",
     },
+    BuiltinHero {
+        hero_id: 84,
+        internal_key: "hero_ratking",
+        display_name: "Rat King",
+    },
+    BuiltinHero {
+        hero_id: 85,
+        internal_key: "hero_chessmaster",
+        display_name: "Solomon",
+    },
+    BuiltinHero {
+        hero_id: 86,
+        internal_key: "hero_artist",
+        display_name: "Violet",
+    },
+    BuiltinHero {
+        hero_id: 87,
+        internal_key: "hero_nurse",
+        display_name: "Nurse Harrow",
+    },
+    BuiltinHero {
+        hero_id: 88,
+        internal_key: "hero_baba",
+        display_name: "Baba",
+    },
+    BuiltinHero {
+        hero_id: 89,
+        internal_key: "hero_deadpack",
+        display_name: "Deadman Danny",
+    },
 ];
 
 /// Hero Labs / experimental / upcoming Heroes present in `heroes.vdata`.
