@@ -41,6 +41,7 @@ flowchart LR
         HDI013["HDI-013: Capture Showcase Media (Tier 2)"]
     end
 
+    HDI015["HDI-015: In-Game Mod Settings Screen (Tier 2)"]
     HDI014["HDI-014: Public Hackathon README & Reviewer Guide"]
 
     HDI001 --> HDI002
@@ -66,7 +67,8 @@ flowchart LR
     HDI011 --> HDI013
 
     HDI012 --> HDI014
-    HDI013 --> HDI014
+    HDI013 --> HDI015
+    HDI015 --> HDI014
 ```
 
 ---
@@ -79,7 +81,7 @@ flowchart LR
 | [EPIC-02](./epics/EPIC-02-core-helper-modules.md) | Core Rust Helper Modules | `HDI-003`, `HDI-004`, `HDI-005`, `HDI-006` | Four independent deep Rust modules (`engine`, `heroes`, `damage`, `bridge`) with full unit & integration test suites. |
 | [EPIC-03](./epics/EPIC-03-panorama-top-bar-mod.md) | Panorama Top-Bar In-Game Mod | `HDI-007` | **Spectator**-only `hud_spectate_bar.xml` override applying `#FF5A00` **Portrait Highlights** over the localhost bridge. |
 | [EPIC-04](./epics/EPIC-04-match-sources-and-caster-ux.md) | Match Source Adapters & Caster-Friendly Helper App | `HDI-008`, `HDI-009`, `HDI-010`, `HDI-011` | `MatchSource` seam, local replay adapter, live SourceTV auto-discovery & calibration, and zero-terminal **Caster** status window. |
-| [EPIC-05](./epics/EPIC-05-release-and-hackathon-showcase.md) | Release Automation, Showcase Media & Hackathon README | `HDI-012`, `HDI-013`, `HDI-014` | GitHub Actions Windows release bundle (`SHA256SUMS.txt`), `docs/screenshots/` showcase visuals, and public hackathon `README.md`. |
+| [EPIC-05](./epics/EPIC-05-release-and-hackathon-showcase.md) | Release Automation, Showcase Media & Hackathon README | `HDI-012`, `HDI-013`, `HDI-015`, `HDI-014` | GitHub Actions Windows release bundle (`SHA256SUMS.txt`), `docs/screenshots/` showcase visuals, in-game Spectator mod settings screen, and public hackathon `README.md`. |
 
 ---
 
@@ -100,7 +102,8 @@ flowchart LR
 | [HDI-011](./stories/HDI-011-caster-status-window-and-auto-mode.md) | Zero-Terminal Caster Status Window & Unified `auto` Mode UX | [EPIC-04](./epics/EPIC-04-match-sources-and-caster-ux.md) | Story | Tier 2 | `feat/HDI-011-caster-status-window-auto-mode` | `HDI-010` |
 | [HDI-012](./stories/HDI-012-github-actions-release-workflow.md) | GitHub Actions Windows Release Workflow & SHA-256 Checksums | [EPIC-05](./epics/EPIC-05-release-and-hackathon-showcase.md) | Story | Tier 1 | `feat/HDI-012-github-actions-release-workflow` | `HDI-002`, `HDI-011` |
 | [HDI-013](./stories/HDI-013-capture-showcase-media.md) | Capture & Optimize Hackathon Showcase Visuals (`docs/screenshots/`) | [EPIC-05](./epics/EPIC-05-release-and-hackathon-showcase.md) | Story | Tier 2 | `feat/HDI-013-capture-showcase-media` | `HDI-011` |
-| [HDI-014](./stories/HDI-014-hackathon-readme-and-reviewer-guide.md) | Public Hackathon `README.md` with Layman Caster Trust Section & 2-Minute Reviewer Walkthrough | [EPIC-05](./epics/EPIC-05-release-and-hackathon-showcase.md) | Story | Tier 1 | `feat/HDI-014-hackathon-readme-and-reviewer-guide` | `HDI-012`, `HDI-013` |
+| [HDI-015](./stories/HDI-015-in-game-mod-settings-screen.md) | In-Game Deadlock Spectator Mod Settings Screen (Color Wheel, Opacity, Hold & Fade Timers) | [EPIC-05](./epics/EPIC-05-release-and-hackathon-showcase.md) | Story | Tier 2 | `feat/HDI-015-in-game-mod-settings-screen` | `HDI-013` |
+| [HDI-014](./stories/HDI-014-hackathon-readme-and-reviewer-guide.md) | Public Hackathon `README.md` with Layman Caster Trust Section & 2-Minute Reviewer Walkthrough | [EPIC-05](./epics/EPIC-05-release-and-hackathon-showcase.md) | Story | Tier 1 | `feat/HDI-014-hackathon-readme-and-reviewer-guide` | `HDI-012`, `HDI-013`, `HDI-015` |
 
 ---
 

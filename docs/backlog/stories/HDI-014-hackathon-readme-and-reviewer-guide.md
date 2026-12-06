@@ -6,7 +6,7 @@ epic: EPIC-05
 status: todo
 verification_tier: tier-1
 branch: feat/HDI-014-hackathon-readme-and-reviewer-guide
-blocked_by: [HDI-012, HDI-013]
+blocked_by: [HDI-012, HDI-013, HDI-015]
 blocks: []
 ---
 
@@ -88,5 +88,6 @@ Follow the **Tier 1 (Automated-Only)** rules and the **3-Step Dual-Agent Impleme
 - **Blocked By**:
   - [HDI-012](./HDI-012-github-actions-release-workflow.md) — finalizes `.github/workflows/release.yml`, exact release asset names, and `SHA256SUMS.txt` format documented in `README.md`.
   - [HDI-013](./HDI-013-capture-showcase-media.md) — commits all four `docs/screenshots/` showcase visuals embedded in `README.md` and checked by `test_readme_links.py`.
+  - [HDI-015](./HDI-015-in-game-mod-settings-screen.md) — adds the in-game Deadlock Spectator mod settings screen (color wheel, opacity, hold/fade timers, reset to defaults) documented in `README.md`.
 - **Blocks**:
   - None (final Story of `EPIC-05` and the hackathon MVP backlog).

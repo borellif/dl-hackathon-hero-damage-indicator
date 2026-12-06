@@ -3,7 +3,7 @@ id: EPIC-05
 title: "Release Automation, Showcase Media & Hackathon README"
 type: epic
 status: todo
-stories: [HDI-012, HDI-013, HDI-014]
+stories: [HDI-012, HDI-013, HDI-015, HDI-014]
 ---
 
 # EPIC-05: Release Automation, Showcase Media & Hackathon README
@@ -26,7 +26,8 @@ Every deliverable in this Epic maps directly to the locked contracts in [SHOWCAS
 | --- | --- | --- | --- | --- | --- |
 | [HDI-012](../stories/HDI-012-github-actions-release-workflow.md) | GitHub Actions Windows Release Workflow & SHA-256 Checksums | Story | Tier 1 | `feat/HDI-012-github-actions-release-workflow` | `HDI-002`, `HDI-011` |
 | [HDI-013](../stories/HDI-013-capture-showcase-media.md) | Capture & Optimize Hackathon Showcase Visuals (`docs/screenshots/`) | Story | Tier 2 | `feat/HDI-013-capture-showcase-media` | `HDI-011` |
-| [HDI-014](../stories/HDI-014-hackathon-readme-and-reviewer-guide.md) | Public Hackathon `README.md` with Layman Caster Trust Section & 2-Minute Reviewer Walkthrough | Story | Tier 1 | `feat/HDI-014-hackathon-readme-and-reviewer-guide` | `HDI-012`, `HDI-013` |
+| [HDI-015](../stories/HDI-015-in-game-mod-settings-screen.md) | In-Game Deadlock Spectator Mod Settings Screen (Color Wheel, Opacity, Hold & Fade Timers) | Story | Tier 2 | `feat/HDI-015-in-game-mod-settings-screen` | `HDI-013` |
+| [HDI-014](../stories/HDI-014-hackathon-readme-and-reviewer-guide.md) | Public Hackathon `README.md` with Layman Caster Trust Section & 2-Minute Reviewer Walkthrough | Story | Tier 1 | `feat/HDI-014-hackathon-readme-and-reviewer-guide` | `HDI-012`, `HDI-013`, `HDI-015` |
 
 ## Epic Exit Criteria
 
