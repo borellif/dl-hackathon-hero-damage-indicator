@@ -1,242 +1,34 @@
-use std::collections::BTreeSet;
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod ui;
+
 use std::env;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use hdi_helper::bridge::{BridgeServer, BridgeState};
 use hdi_helper::config::{CliOutcome, Config};
-use hdi_helper::engine::{HeartbeatSnapshot, HighlightEngine, SLOT_COUNT};
 use hdi_helper::heroes::HeroResolver;
+use hdi_helper::orchestrator::{
+    AUTO_SCAN_RETRY_MS, LaunchMode, OrchestratorCommand, SessionOrchestrator, SourceJobResult,
+    StatusSnapshot, replay_display_filename,
+};
 use hdi_helper::source::{
     DiscoveryOrigin, LiveDiscoveryConfig, LiveSourceConfig, LiveSourceTvAdapter, MatchSource,
-    ReplayFileAdapter, SourceKind, discover_live_broadcast, find_matching_replay,
-    resolve_console_log_path, resolve_replays_dir,
+    ReplayFileAdapter, discover_live_broadcast, find_matching_replay, resolve_console_log_path,
+    resolve_replays_dir,
 };
+
+use ui::StatusSink;
 
 /// Main pipeline tick interval (40 Hz — 4x faster than Panorama's 10 Hz `/slot` poll).
 const LOOP_TICK_INTERVAL: Duration = Duration::from_millis(25);
-
-/// Clear active highlights if no Panorama `/heartbeat` arrives for this duration.
-const HEARTBEAT_STALE_MS: u64 = 5_000;
-
-/// Cooldown between repeated local `replays/*.dem` scans for the same unmatched roster.
-const AUTO_SCAN_RETRY_MS: u64 = 5_000;
-
-/// Small lookback epsilon (1 ms) on the first query after attach or seek so
-/// events landing at exact `curr_sec` (including `0.0`) are captured by `(start, end]`.
-const INITIAL_WINDOW_EPSILON_SEC: f32 = 0.001;
-
-/// Minimum resolved Hero IDs required in a full 12-slot match before triggering
-/// an `auto` local-replay scan.
-const MIN_FULL_ROSTER_RESOLVED: usize = 10;
-
-/// Canonical, orientation- and slot-order-invariant signature of a match roster.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RosterSignature {
-    teams: (BTreeSet<u32>, BTreeSet<u32>),
-}
-
-impl RosterSignature {
-    fn from_heartbeat_roster(roster: &[Option<u32>; SLOT_COUNT]) -> Option<Self> {
-        let mut left = BTreeSet::new();
-        let mut right = BTreeSet::new();
-        for &id in &roster[..SLOT_COUNT / 2] {
-            if let Some(hero_id) = id {
-                left.insert(hero_id);
-            }
-        }
-        for &id in &roster[SLOT_COUNT / 2..] {
-            if let Some(hero_id) = id {
-                right.insert(hero_id);
-            }
-        }
-        if left.is_empty() && right.is_empty() {
-            return None;
-        }
-        let teams = if left <= right {
-            (left, right)
-        } else {
-            (right, left)
-        };
-        Some(Self { teams })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct StepOutcome {
-    active_mask: u16,
-    heartbeat_received: bool,
-    seek_detected: bool,
-    stale_detached_live: bool,
-    clock_raw: Option<String>,
-    slots_reported: usize,
-    latest_roster: Option<[Option<u32>; SLOT_COUNT]>,
-}
-
-/// Coordinates [`HeroResolver`], [`HighlightEngine`], and an active [`MatchSource`]
-/// against shared [`BridgeState`] using caller-provided monotonic `wall_time_ms`.
-struct SyncSession {
-    engine: HighlightEngine,
-    resolver: HeroResolver,
-    source: Option<Box<dyn MatchSource>>,
-    auto_detach_live_on_stale: bool,
-    last_heartbeat_count: u64,
-    last_heartbeat_wall_ms: Option<u64>,
-    last_queried_sec: Option<f32>,
-    stale_cleared: bool,
-}
-
-impl SyncSession {
-    fn new(config: &Config, resolver: HeroResolver, source: Option<Box<dyn MatchSource>>) -> Self {
-        Self {
-            engine: HighlightEngine::new(config),
-            resolver,
-            source,
-            auto_detach_live_on_stale: config.broadcast.is_none(),
-            last_heartbeat_count: 0,
-            last_heartbeat_wall_ms: None,
-            last_queried_sec: None,
-            stale_cleared: false,
-        }
-    }
-
-    fn attach_source(&mut self, source: Box<dyn MatchSource>) {
-        self.detach_source();
-        self.source = Some(source);
-    }
-
-    fn detach_source(&mut self) {
-        if let Some(mut old) = self.source.take() {
-            old.shutdown();
-        }
-        self.engine.clear();
-        self.last_queried_sec = None;
-    }
-
-    fn step(&mut self, bridge_state: &BridgeState, wall_time_ms: u64) -> StepOutcome {
-        let mut heartbeat_received = false;
-        let mut seek_detected = false;
-        let mut clock_raw = None;
-        let mut slots_reported = 0usize;
-        let mut latest_roster = None;
-
-        let hb_count = bridge_state.heartbeat_count();
-        if hb_count != self.last_heartbeat_count {
-            self.last_heartbeat_count = hb_count;
-            if let Some(hb) = bridge_state.latest_heartbeat() {
-                heartbeat_received = true;
-                self.last_heartbeat_wall_ms = Some(wall_time_ms);
-                self.stale_cleared = false;
-                slots_reported = hb.slots;
-                clock_raw = Some(hb.clock_raw);
-
-                let name_refs: Vec<&str> = hb.heroes.iter().map(String::as_str).collect();
-                let roster_hero_ids = self.resolver.resolve_roster(&name_refs);
-                latest_roster = Some(roster_hero_ids);
-
-                let outcome = self.engine.apply_heartbeat(HeartbeatSnapshot {
-                    clock_sec: hb.clock_sec,
-                    wall_time_ms,
-                    roster_hero_ids,
-                    dead_mask: hb.dead_mask,
-                });
-                seek_detected = outcome.seek_detected;
-
-                if seek_detected || hb.clock_sec.is_none_or(|sec| !sec.is_finite() || sec < 0.0) {
-                    self.last_queried_sec = None;
-                }
-            }
-        }
-
-        if let Some(last_hb_ms) = self.last_heartbeat_wall_ms
-            && wall_time_ms.saturating_sub(last_hb_ms) >= HEARTBEAT_STALE_MS
-        {
-            let mut stale_detached_live = false;
-            if !self.stale_cleared {
-                let is_live = self
-                    .source
-                    .as_deref()
-                    .is_some_and(|src| src.metadata().kind == SourceKind::LiveSourceTv);
-                if is_live && self.auto_detach_live_on_stale {
-                    self.detach_source();
-                    stale_detached_live = true;
-                } else {
-                    self.engine.clear();
-                    self.last_queried_sec = None;
-                }
-                self.stale_cleared = true;
-            }
-            bridge_state.set_active_mask(0);
-            return StepOutcome {
-                active_mask: 0,
-                heartbeat_received,
-                seek_detected,
-                stale_detached_live,
-                clock_raw,
-                slots_reported,
-                latest_roster,
-            };
-        }
-
-        if let Some(source) = self.source.as_deref()
-            && let Some(curr_sec) = self.engine.effective_game_time_sec(wall_time_ms)
-        {
-            let is_live = source.metadata().kind == SourceKind::LiveSourceTv;
-
-            let window = match self.last_queried_sec {
-                None => Some((curr_sec - INITIAL_WINDOW_EPSILON_SEC, curr_sec)),
-                Some(prev_sec) if curr_sec > prev_sec => Some((prev_sec, curr_sec)),
-                Some(_) => None,
-            };
-
-            if let Some((start_sec, end_sec)) = window {
-                let events = source.events_in_window(start_sec, end_sec);
-                self.engine.ingest_events(&events);
-                if is_live {
-                    // For live SourceTV, only advance last_queried_sec to the newest event
-                    // actually drained so 3s CDN fragments arriving slightly behind curr_sec
-                    // are never skipped.
-                    if let Some(max_event_sec) =
-                        events.iter().map(|e| e.game_time_sec).reduce(f32::max)
-                    {
-                        self.last_queried_sec = Some(
-                            self.last_queried_sec
-                                .map_or(max_event_sec, |prev| prev.max(max_event_sec)),
-                        );
-                    } else if self.last_queried_sec.is_none() {
-                        self.last_queried_sec = Some(start_sec);
-                    }
-                } else {
-                    self.last_queried_sec = Some(end_sec);
-                }
-            }
-        }
-
-        let active_mask = self.engine.evaluate_mask(wall_time_ms);
-        bridge_state.set_active_mask(active_mask);
-
-        StepOutcome {
-            active_mask,
-            heartbeat_received,
-            seek_detected,
-            stale_detached_live: false,
-            clock_raw,
-            slots_reported,
-            latest_roster,
-        }
-    }
-}
-
-impl Drop for SyncSession {
-    fn drop(&mut self) {
-        self.detach_source();
-    }
-}
 
 /// Discovers a local Deadlock installation directory purely via local filesystem
 /// checks (zero network calls).
@@ -293,12 +85,6 @@ fn infer_deadlock_root_from_replay(replay: &Path) -> Option<PathBuf> {
     game_dir.parent().map(Path::to_path_buf)
 }
 
-fn roster_ready_for_auto_scan(roster: &[Option<u32>; SLOT_COUNT], slots_reported: usize) -> bool {
-    let resolved_count = roster.iter().filter(|slot| slot.is_some()).count();
-    resolved_count >= MIN_FULL_ROSTER_RESOLVED
-        || (slots_reported >= 2 && resolved_count == slots_reported)
-}
-
 fn log_status(message: impl AsRef<str>) {
     println!("{}", message.as_ref());
     let _ = io::stdout().flush();
@@ -317,7 +103,182 @@ fn format_loaded_replay_summary(adapter: &ReplayFileAdapter, elapsed: Duration) 
     )
 }
 
-fn run_helper(config: Config, stop_flag: Arc<AtomicBool>) -> ExitCode {
+struct WorkerContext {
+    min_damage: f32,
+    sync_offset_ms: i64,
+    replays_dir: Option<PathBuf>,
+    live_discovery_config: LiveDiscoveryConfig,
+}
+
+fn spawn_source_worker(
+    ctx: WorkerContext,
+) -> (
+    Sender<OrchestratorCommand>,
+    Receiver<SourceJobResult>,
+    thread::JoinHandle<()>,
+) {
+    let (cmd_tx, cmd_rx) = mpsc::channel::<OrchestratorCommand>();
+    let (res_tx, res_rx) = mpsc::channel::<SourceJobResult>();
+
+    let handle = thread::Builder::new()
+        .name("hdi-source-worker".to_string())
+        .spawn(move || {
+            while let Ok(cmd) = cmd_rx.recv() {
+                let result = execute_command(&ctx, cmd, &res_tx);
+                if res_tx.send(result).is_err() {
+                    break;
+                }
+            }
+        })
+        .expect("failed to spawn hdi-source-worker thread");
+
+    (cmd_tx, res_rx, handle)
+}
+
+fn execute_command(
+    ctx: &WorkerContext,
+    cmd: OrchestratorCommand,
+    progress_tx: &Sender<SourceJobResult>,
+) -> SourceJobResult {
+    match cmd {
+        OrchestratorCommand::IndexReplay { generation, path } => {
+            let filename = replay_display_filename(&path);
+            let started = Instant::now();
+            match ReplayFileAdapter::from_file(&path, ctx.min_damage) {
+                Ok(adapter) => {
+                    let summary = format_loaded_replay_summary(&adapter, started.elapsed());
+                    SourceJobResult::LoadedReplay {
+                        generation,
+                        signature: None,
+                        filename,
+                        source: Box::new(adapter),
+                        summary,
+                    }
+                }
+                Err(err) => SourceJobResult::Error {
+                    generation,
+                    signature: None,
+                    message: format!("Failed to index replay '{filename}': {err}"),
+                },
+            }
+        }
+        OrchestratorCommand::ConnectBroadcast { generation, url } => {
+            let live_cfg = LiveSourceConfig::new(&url, ctx.min_damage);
+            match LiveSourceTvAdapter::connect(live_cfg) {
+                Ok(adapter) => {
+                    let label = adapter.broadcast_url().to_string();
+                    let summary = format!(
+                        "Connected to SourceTV broadcast '{label}' (rolling 30s ring buffer active)."
+                    );
+                    SourceJobResult::WatchingLive {
+                        generation,
+                        signature: None,
+                        match_id: None,
+                        label,
+                        source: Box::new(adapter),
+                        summary,
+                    }
+                }
+                Err(err) => SourceJobResult::Error {
+                    generation,
+                    signature: None,
+                    message: format!("Failed to connect to broadcast '{url}': {err}"),
+                },
+            }
+        }
+        OrchestratorCommand::DiscoverAuto {
+            generation,
+            roster,
+            signature,
+        } => {
+            // 1. Check local `replays/*.dem` newest-first (100% offline).
+            if let Some(ref dir) = ctx.replays_dir {
+                match find_matching_replay(dir, &roster) {
+                    Ok(Some(candidate)) => {
+                        let filename = replay_display_filename(&candidate.path);
+                        let _ = progress_tx.send(SourceJobResult::IndexingReplay {
+                            generation,
+                            filename: filename.clone(),
+                        });
+                        let started = Instant::now();
+                        match ReplayFileAdapter::from_file(&candidate.path, ctx.min_damage) {
+                            Ok(adapter) => {
+                                let summary =
+                                    format_loaded_replay_summary(&adapter, started.elapsed());
+                                return SourceJobResult::LoadedReplay {
+                                    generation,
+                                    signature: Some(signature),
+                                    filename,
+                                    source: Box::new(adapter),
+                                    summary,
+                                };
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "hdi-helper: failed to index matched replay '{}': {err}",
+                                    candidate.path.display()
+                                );
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        eprintln!(
+                            "hdi-helper: warning: failed to scan replays directory '{}': {err}",
+                            dir.display()
+                        );
+                    }
+                }
+            }
+
+            // 2. Fall back to read-only live SourceTV discovery (`api.deadlock-api.com` + `console.log`).
+            if let Some(discovered) = discover_live_broadcast(&roster, &ctx.live_discovery_config) {
+                let origin_label = match discovered.origin {
+                    DiscoveryOrigin::Api => "api.deadlock-api.com",
+                    DiscoveryOrigin::ConsoleLog => "console.log",
+                    DiscoveryOrigin::ExplicitBroadcast => "--broadcast",
+                };
+                let live_cfg = LiveSourceConfig::from_discovered(&discovered, ctx.min_damage);
+                match LiveSourceTvAdapter::connect(live_cfg) {
+                    Ok(adapter) => {
+                        let label = adapter.broadcast_url().to_string();
+                        let summary = format!(
+                            "Discovered live match {:?} via {origin_label}: {label} (sync_offset_ms={})",
+                            discovered.match_id, ctx.sync_offset_ms
+                        );
+                        return SourceJobResult::WatchingLive {
+                            generation,
+                            signature: Some(signature),
+                            match_id: discovered.match_id,
+                            label,
+                            source: Box::new(adapter),
+                            summary,
+                        };
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "hdi-helper: failed to connect to discovered live broadcast '{}': {err}",
+                            discovered.broadcast_url
+                        );
+                    }
+                }
+            }
+
+            SourceJobResult::NotFound {
+                generation,
+                signature,
+            }
+        }
+    }
+}
+
+fn run_helper_loop(
+    config: Config,
+    stop_flag: Arc<AtomicBool>,
+    status_sink: Arc<StatusSink>,
+    gui_mode: bool,
+) -> ExitCode {
+    let mode = LaunchMode::from_config(&config);
     log_status(config.format_summary());
 
     let deadlock_dir =
@@ -337,64 +298,28 @@ fn run_helper(config: Config, stop_flag: Arc<AtomicBool>) -> ExitCode {
     let bridge = match BridgeServer::bind(config.port, Arc::clone(&bridge_state)) {
         Ok(server) => server,
         Err(err) => {
-            eprintln!(
-                "hdi-helper: failed to bind localhost bridge on 127.0.0.1:{}: {err}",
-                config.port
-            );
+            let bind_err_snap = StatusSnapshot::bind_error(config.port, &err, &mode);
+            eprintln!("hdi-helper: {}", bind_err_snap.status.headline());
+            status_sink.update(bind_err_snap);
+            if gui_mode {
+                // Keep the status window open so the user can read the port-conflict message
+                // and close the window cleanly.
+                while !stop_flag.load(Ordering::Acquire) {
+                    thread::sleep(LOOP_TICK_INTERVAL);
+                }
+                return ExitCode::SUCCESS;
+            }
             return ExitCode::FAILURE;
         }
     };
+    let bound_port = bridge.local_addr().port();
     log_status(format!(
         "Bridge listening on http://{} (127.0.0.1 loopback only)",
         bridge.local_addr()
     ));
 
-    let mut initial_source: Option<Box<dyn MatchSource>> = None;
-    let mut replays_dir: Option<PathBuf> = None;
-
-    if let Some(ref replay_path) = config.replay {
-        log_status(format!(
-            "Indexing local replay '{}' (100% offline)...",
-            replay_path.display()
-        ));
-        let started = Instant::now();
-        match ReplayFileAdapter::from_file(replay_path, config.min_damage) {
-            Ok(adapter) => {
-                log_status(format_loaded_replay_summary(&adapter, started.elapsed()));
-                initial_source = Some(Box::new(adapter));
-            }
-            Err(err) => {
-                eprintln!(
-                    "hdi-helper: failed to index replay '{}': {err}",
-                    replay_path.display()
-                );
-                bridge.shutdown();
-                return ExitCode::FAILURE;
-            }
-        }
-    } else if let Some(ref broadcast_url) = config.broadcast {
-        log_status(format!(
-            "Connecting directly to live SourceTV broadcast '{broadcast_url}' (read-only GET)..."
-        ));
-        let live_cfg = LiveSourceConfig::new(broadcast_url, config.min_damage);
-        match LiveSourceTvAdapter::connect(live_cfg) {
-            Ok(adapter) => {
-                log_status(format!(
-                    "Connected to SourceTV broadcast '{}' (rolling 30s ring buffer active).",
-                    adapter.broadcast_url()
-                ));
-                initial_source = Some(Box::new(adapter));
-            }
-            Err(err) => {
-                eprintln!(
-                    "hdi-helper: failed to connect to live SourceTV broadcast '{broadcast_url}': {err}"
-                );
-                bridge.shutdown();
-                return ExitCode::FAILURE;
-            }
-        }
-    } else {
-        replays_dir = deadlock_dir
+    let replays_dir = if matches!(mode, LaunchMode::Auto) {
+        let dir = deadlock_dir
             .as_deref()
             .and_then(resolve_replays_dir)
             .or_else(|| {
@@ -404,12 +329,12 @@ fn run_helper(config: Config, stop_flag: Arc<AtomicBool>) -> ExitCode {
                     .filter(|dir| dir.is_dir())
                     .map(Path::to_path_buf)
             });
-
-        match replays_dir {
-            Some(ref dir) => {
+        match dir {
+            Some(ref d) => {
                 log_status(format!(
-                    "Auto mode: checking local replays in '{}' (offline) and live SourceTV (read-only GET) on demand.",
-                    dir.display()
+                    "Auto mode: checking local replays in '{}' (offline) and live SourceTV (read-only GET) on demand (retry every {}s).",
+                    d.display(),
+                    AUTO_SCAN_RETRY_MS / 1000
                 ));
             }
             None => {
@@ -418,177 +343,144 @@ fn run_helper(config: Config, stop_flag: Arc<AtomicBool>) -> ExitCode {
                 );
             }
         }
-    }
+        dir
+    } else {
+        None
+    };
 
     let mut live_discovery_config = LiveDiscoveryConfig::default();
     if let Some(console_log) = deadlock_dir.as_deref().and_then(resolve_console_log_path) {
         live_discovery_config = live_discovery_config.with_console_log_path(console_log);
     }
 
+    let (cmd_tx, res_rx, worker_handle) = spawn_source_worker(WorkerContext {
+        min_damage: config.min_damage,
+        sync_offset_ms: config.sync_offset_ms,
+        replays_dir,
+        live_discovery_config,
+    });
+
+    let mut orchestrator = SessionOrchestrator::new(&config, bound_port, resolver);
+    if let Some(initial_cmd) = orchestrator.start() {
+        match &initial_cmd {
+            OrchestratorCommand::IndexReplay { path, .. } => {
+                log_status(format!(
+                    "Indexing local replay '{}' (100% offline)...",
+                    path.display()
+                ));
+            }
+            OrchestratorCommand::ConnectBroadcast { url, .. } => {
+                log_status(format!(
+                    "Connecting directly to live SourceTV broadcast '{url}' (read-only GET)..."
+                ));
+            }
+            OrchestratorCommand::DiscoverAuto { .. } => {}
+        }
+        let _ = cmd_tx.send(initial_cmd);
+    }
+    status_sink.update(orchestrator.status_snapshot().clone());
     log_status("Waiting for Deadlock Spectator heartbeat (Ctrl+C to stop)...");
 
-    let mut session = SyncSession::new(&config, resolver, initial_source);
     let started_at = Instant::now();
-    let mut connected_logged = false;
-    let mut active_signature: Option<RosterSignature> = None;
-    let mut last_failed_scan: Option<(RosterSignature, u64)> = None;
+    let mut exit_code = ExitCode::SUCCESS;
 
     while !stop_flag.load(Ordering::Acquire) {
         let wall_time_ms = started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
-        let outcome = session.step(&bridge_state, wall_time_ms);
 
-        if outcome.stale_detached_live {
-            active_signature = None;
-            last_failed_scan = None;
-            log_status("Spectator heartbeat stopped; detached live SourceTV stream.");
-        }
+        while let Ok(job_result) = res_rx.try_recv() {
+            let is_fatal_explicit_error = !gui_mode
+                && !matches!(orchestrator.mode(), LaunchMode::Auto)
+                && matches!(job_result, SourceJobResult::Error { .. });
 
-        if outcome.heartbeat_received {
-            if !connected_logged {
-                connected_logged = true;
-                let clock_display = outcome.clock_raw.as_deref().unwrap_or("<none>");
-                log_status(format!(
-                    "Connected to Deadlock Spectator (#GameTime={}, {} slots)",
-                    clock_display, outcome.slots_reported
-                ));
+            let applied = orchestrator.apply_job_result(job_result, &bridge_state, wall_time_ms);
+            for line in applied.log_lines {
+                log_status(line);
             }
-            if outcome.seek_detected {
-                let clock_display = outcome.clock_raw.as_deref().unwrap_or("<none>");
-                log_status(format!(
-                    "Replay seek detected -> #GameTime={clock_display}; highlights cleared."
-                ));
+            if applied.status_changed {
+                status_sink.update(orchestrator.status_snapshot().clone());
+            }
+            if is_fatal_explicit_error {
+                exit_code = ExitCode::FAILURE;
+                stop_flag.store(true, Ordering::Release);
+                break;
             }
         }
 
-        // Unified auto discovery (local replay first, then read-only live SourceTV discovery).
-        if config.replay.is_none()
-            && config.broadcast.is_none()
-            && let Some(roster) = outcome.latest_roster
-            && roster_ready_for_auto_scan(&roster, outcome.slots_reported)
-            && let Some(sig) = RosterSignature::from_heartbeat_roster(&roster)
-            && active_signature.as_ref() != Some(&sig)
-        {
-            let should_scan = match &last_failed_scan {
-                Some((failed_sig, failed_ms)) if failed_sig == &sig => {
-                    wall_time_ms.saturating_sub(*failed_ms) >= AUTO_SCAN_RETRY_MS
-                }
-                _ => true,
-            };
+        if stop_flag.load(Ordering::Acquire) {
+            break;
+        }
 
-            if should_scan {
-                if active_signature.is_some() {
-                    log_status("Spectated roster changed; detaching previous match source.");
-                    session.detach_source();
-                    bridge_state.set_active_mask(0);
-                    active_signature = None;
-                }
-
-                let mut attached = false;
-
-                if let Some(ref dir) = replays_dir {
-                    match find_matching_replay(dir, &roster) {
-                        Ok(Some(candidate)) => {
-                            log_status(format!(
-                                "Matched local replay '{}' via opening-snapshot scan; indexing (100% offline)...",
-                                candidate.path.display()
-                            ));
-                            let index_start = Instant::now();
-                            match ReplayFileAdapter::from_file(&candidate.path, config.min_damage) {
-                                Ok(adapter) => {
-                                    log_status(format_loaded_replay_summary(
-                                        &adapter,
-                                        index_start.elapsed(),
-                                    ));
-                                    session.attach_source(Box::new(adapter));
-                                    active_signature = Some(sig.clone());
-                                    last_failed_scan = None;
-                                    attached = true;
-                                }
-                                Err(err) => {
-                                    eprintln!(
-                                        "hdi-helper: failed to index matched replay '{}': {err}",
-                                        candidate.path.display()
-                                    );
-                                }
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            eprintln!(
-                                "hdi-helper: warning: failed to scan replays directory '{}': {err}",
-                                dir.display()
-                            );
-                        }
-                    }
-                }
-
-                if !attached
-                    && let Some(discovered) =
-                        discover_live_broadcast(&roster, &live_discovery_config)
-                {
-                    let origin_label = match discovered.origin {
-                        DiscoveryOrigin::Api => "api.deadlock-api.com",
-                        DiscoveryOrigin::ConsoleLog => "console.log",
-                        DiscoveryOrigin::ExplicitBroadcast => "--broadcast",
-                    };
-                    log_status(format!(
-                        "Discovered live match {:?} via {origin_label}: {} (sync_offset_ms={})",
-                        discovered.match_id, discovered.broadcast_url, config.sync_offset_ms
-                    ));
-                    let live_cfg =
-                        LiveSourceConfig::from_discovered(&discovered, config.min_damage);
-                    match LiveSourceTvAdapter::connect(live_cfg) {
-                        Ok(adapter) => {
-                            log_status(format!(
-                                "Streaming live SourceTV '{}' (rolling 30s ring buffer active).",
-                                adapter.broadcast_url()
-                            ));
-                            session.attach_source(Box::new(adapter));
-                            active_signature = Some(sig.clone());
-                            last_failed_scan = None;
-                            attached = true;
-                        }
-                        Err(err) => {
-                            eprintln!(
-                                "hdi-helper: failed to connect to discovered live broadcast '{}': {err}",
-                                discovered.broadcast_url
-                            );
-                        }
-                    }
-                }
-
-                if !attached {
-                    let first_miss = last_failed_scan
-                        .as_ref()
-                        .is_none_or(|(failed_sig, _)| failed_sig != &sig);
-                    if first_miss {
-                        log_status(format!(
-                            "No matching local replay or live SourceTV match found yet — retrying every {}s...",
-                            AUTO_SCAN_RETRY_MS / 1000
-                        ));
-                    }
-                    last_failed_scan = Some((sig, wall_time_ms));
-                }
-            }
+        let step = orchestrator.step(&bridge_state, wall_time_ms);
+        for line in step.log_lines {
+            log_status(line);
+        }
+        if step.status_changed {
+            status_sink.update(orchestrator.status_snapshot().clone());
+        }
+        if let Some(cmd) = step.command {
+            let _ = cmd_tx.send(cmd);
         }
 
         thread::sleep(LOOP_TICK_INTERVAL);
     }
 
-    session.detach_source();
+    orchestrator.shutdown();
+    drop(cmd_tx);
     bridge.shutdown();
-    ExitCode::SUCCESS
+    // Drain any already-queued source results so no background adapter leaks on exit.
+    while let Ok(result) = res_rx.try_recv() {
+        let _ = orchestrator.apply_job_result(result, &bridge_state, 0);
+    }
+    drop(worker_handle);
+    exit_code
+}
+
+fn raw_args_request_console(args: &[std::ffi::OsString]) -> bool {
+    args.iter().any(|arg| {
+        arg.to_str()
+            .is_some_and(|s| matches!(s, "-h" | "--help" | "--headless"))
+    })
 }
 
 fn main() -> ExitCode {
-    let args = env::args_os().skip(1);
-    match Config::load(Some(Path::new("hdi.toml")), args) {
+    let raw_args: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
+    if raw_args_request_console(&raw_args) {
+        ui::attach_parent_console_if_needed();
+    }
+
+    match Config::load(Some(Path::new("hdi.toml")), &raw_args) {
         Ok(CliOutcome::Help(text)) => {
+            ui::attach_parent_console_if_needed();
             print!("{text}");
             ExitCode::SUCCESS
         }
-        Ok(CliOutcome::Run(config)) => run_helper(config, Arc::new(AtomicBool::new(false))),
+        Ok(CliOutcome::Run(config)) => {
+            let mode = LaunchMode::from_config(&config);
+            let status_sink =
+                Arc::new(StatusSink::new(StatusSnapshot::waiting(config.port, &mode)));
+            let stop_flag = Arc::new(AtomicBool::new(false));
+
+            #[cfg(windows)]
+            if config.should_use_status_window() {
+                let worker_stop = Arc::clone(&stop_flag);
+                let worker_sink = Arc::clone(&status_sink);
+                let helper_thread = thread::Builder::new()
+                    .name("hdi-helper-loop".to_string())
+                    .spawn(move || run_helper_loop(config, worker_stop, worker_sink, true))
+                    .expect("failed to spawn hdi-helper-loop thread");
+
+                let _ = ui::run_status_window(status_sink, Arc::clone(&stop_flag));
+                stop_flag.store(true, Ordering::Release);
+                return helper_thread.join().unwrap_or(ExitCode::SUCCESS);
+            }
+
+            if config.headless {
+                ui::attach_parent_console_if_needed();
+            }
+            run_helper_loop(config, stop_flag, status_sink, false)
+        }
         Err(err) => {
+            ui::attach_parent_console_if_needed();
             eprintln!("hdi-helper configuration error: {err}");
             ExitCode::FAILURE
         }
@@ -601,7 +493,9 @@ mod tests {
     use std::net::TcpStream;
 
     use hdi_helper::damage::{DamageStats, TEAM_AMBER, TEAM_SAPPHIRE};
-    use hdi_helper::engine::HeroDamageEvent;
+    use hdi_helper::engine::{HeroDamageEvent, SLOT_COUNT};
+    use hdi_helper::orchestrator::{HEARTBEAT_STALE_MS, RosterSignature, SyncSession};
+    use hdi_helper::source::SourceKind;
 
     use super::*;
 
@@ -697,6 +591,7 @@ mod tests {
             &config,
             HeroResolver::with_builtin_fallback(),
             Some(Box::new(adapter)),
+            false,
         );
 
         // 1. Send /heartbeat at #GameTime=2:00 (120.0s): Infernus (slot 0), Seven (slot 1),
@@ -899,16 +794,12 @@ mod tests {
     }
 
     struct MockLiveSource {
-        events: Arc<std::sync::Mutex<Vec<hdi_helper::engine::HeroDamageEvent>>>,
+        events: Arc<std::sync::Mutex<Vec<HeroDamageEvent>>>,
         shutdown_called: Arc<AtomicBool>,
     }
 
     impl MatchSource for MockLiveSource {
-        fn events_in_window(
-            &self,
-            start_time_sec: f32,
-            end_time_sec: f32,
-        ) -> Vec<hdi_helper::engine::HeroDamageEvent> {
+        fn events_in_window(&self, start_time_sec: f32, end_time_sec: f32) -> Vec<HeroDamageEvent> {
             self.events
                 .lock()
                 .expect("lock mock live events")
@@ -946,12 +837,13 @@ mod tests {
             shutdown_called: Arc::clone(&shutdown_called),
         };
 
-        // 1. Auto mode (broadcast = None): late-arriving fragment is caught and stale heartbeat detaches.
+        // 1. Auto mode (detach_source_on_stale = true): late-arriving fragment is caught and stale heartbeat detaches.
         let cfg = Config::default();
         let mut session = SyncSession::new(
             &cfg,
             HeroResolver::with_builtin_fallback(),
             Some(Box::new(source)),
+            true,
         );
         let bridge_state = Arc::new(BridgeState::new());
         let server = BridgeServer::bind(0, Arc::clone(&bridge_state)).expect("bind loopback");
@@ -971,7 +863,7 @@ mod tests {
         events
             .lock()
             .expect("lock mock live events")
-            .push(hdi_helper::engine::HeroDamageEvent {
+            .push(HeroDamageEvent {
                 game_time_sec: 100.05,
                 victim_hero_id: 1,
                 damage_total: 42.0,
@@ -984,11 +876,11 @@ mod tests {
 
         // Heartbeat goes stale (>= 5000ms) -> auto-discovered live source detaches cleanly.
         let stale = session.step(&bridge_state, HEARTBEAT_STALE_MS + 10);
-        assert!(stale.stale_detached_live);
+        assert!(stale.stale_detached_source);
         assert_eq!(stale.active_mask, 0);
         assert!(shutdown_called.load(Ordering::Acquire));
 
-        // 2. Explicit --broadcast mode: stale heartbeat clears highlights without detaching source.
+        // 2. Explicit --broadcast mode (detach_source_on_stale = false): stale heartbeat clears highlights without detaching source.
         let shutdown_explicit = Arc::new(AtomicBool::new(false));
         let source_explicit = MockLiveSource {
             events: Arc::clone(&events),
@@ -1002,10 +894,11 @@ mod tests {
             &cfg_explicit,
             HeroResolver::with_builtin_fallback(),
             Some(Box::new(source_explicit)),
+            false,
         );
         let _ = session_explicit.step(&bridge_state, 0);
         let stale_explicit = session_explicit.step(&bridge_state, HEARTBEAT_STALE_MS + 10);
-        assert!(!stale_explicit.stale_detached_live);
+        assert!(!stale_explicit.stale_detached_source);
         assert!(!shutdown_explicit.load(Ordering::Acquire));
 
         server.shutdown();

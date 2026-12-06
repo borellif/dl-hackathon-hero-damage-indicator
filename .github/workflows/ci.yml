@@ -52,3 +52,36 @@ jobs:
 
       - name: Run Python unit tests
         run: python3 -m unittest discover -s tools/tests
+
+  windows-build:
+    name: Windows MSVC Build & Clippy
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: helper
+
+      - name: Run Clippy (Windows)
+        working-directory: helper
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build Windows Release Binary
+        working-directory: helper
+        run: cargo build --release
+
+      - name: Upload Windows Binary Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hdi-helper-windows-x64
+          path: helper/target/release/hdi-helper.exe
+          retention-days: 7
