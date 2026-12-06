@@ -61,6 +61,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install protoc
+        uses: taiki-e/install-action@v2
+        with:
+          tool: protoc
+
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
