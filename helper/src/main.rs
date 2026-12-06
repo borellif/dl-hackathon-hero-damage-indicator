@@ -190,85 +190,92 @@ fn execute_command(
             generation,
             roster,
             signature,
-        } => {
-            // 1. Check local `replays/*.dem` newest-first (100% offline).
-            if let Some(ref dir) = ctx.replays_dir {
-                match find_matching_replay(dir, &roster) {
-                    Ok(Some(candidate)) => {
-                        let filename = replay_display_filename(&candidate.path);
-                        let _ = progress_tx.send(SourceJobResult::IndexingReplay {
-                            generation,
-                            filename: filename.clone(),
-                        });
-                        let started = Instant::now();
-                        match ReplayFileAdapter::from_file(&candidate.path, ctx.min_damage) {
-                            Ok(adapter) => {
-                                let summary =
-                                    format_loaded_replay_summary(&adapter, started.elapsed());
-                                return SourceJobResult::LoadedReplay {
-                                    generation,
-                                    signature: Some(signature),
-                                    filename,
-                                    source: Box::new(adapter),
-                                    summary,
-                                };
-                            }
-                            Err(err) => {
-                                eprintln!(
-                                    "hdi-helper: failed to index matched replay '{}': {err}",
-                                    candidate.path.display()
-                                );
-                            }
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        eprintln!(
-                            "hdi-helper: warning: failed to scan replays directory '{}': {err}",
-                            dir.display()
-                        );
-                    }
-                }
-            }
+        } => discover_auto(ctx, generation, &roster, signature, progress_tx),
+    }
+}
 
-            // 2. Fall back to read-only live SourceTV discovery (`api.deadlock-api.com` + `console.log`).
-            if let Some(discovered) = discover_live_broadcast(&roster, &ctx.live_discovery_config) {
-                let origin_label = match discovered.origin {
-                    DiscoveryOrigin::Api => "api.deadlock-api.com",
-                    DiscoveryOrigin::ConsoleLog => "console.log",
-                    DiscoveryOrigin::ExplicitBroadcast => "--broadcast",
-                };
-                let live_cfg = LiveSourceConfig::from_discovered(&discovered, ctx.min_damage);
-                match LiveSourceTvAdapter::connect(live_cfg) {
+fn discover_auto(
+    ctx: &WorkerContext,
+    generation: u64,
+    roster: &[Option<u32>; hdi_helper::engine::SLOT_COUNT],
+    signature: hdi_helper::orchestrator::RosterSignature,
+    progress_tx: &Sender<SourceJobResult>,
+) -> SourceJobResult {
+    // 1. Check local `replays/*.dem` newest-first (100% offline).
+    if let Some(ref dir) = ctx.replays_dir {
+        match find_matching_replay(dir, roster) {
+            Ok(Some(candidate)) => {
+                let filename = replay_display_filename(&candidate.path);
+                let _ = progress_tx.send(SourceJobResult::IndexingReplay {
+                    generation,
+                    filename: filename.clone(),
+                });
+                let started = Instant::now();
+                match ReplayFileAdapter::from_file(&candidate.path, ctx.min_damage) {
                     Ok(adapter) => {
-                        let label = adapter.broadcast_url().to_string();
-                        let summary = format!(
-                            "Discovered live match {:?} via {origin_label}: {label} (sync_offset_ms={})",
-                            discovered.match_id, ctx.sync_offset_ms
-                        );
-                        return SourceJobResult::WatchingLive {
+                        let summary = format_loaded_replay_summary(&adapter, started.elapsed());
+                        return SourceJobResult::LoadedReplay {
                             generation,
                             signature: Some(signature),
-                            match_id: discovered.match_id,
-                            label,
+                            filename,
                             source: Box::new(adapter),
                             summary,
                         };
                     }
                     Err(err) => {
                         eprintln!(
-                            "hdi-helper: failed to connect to discovered live broadcast '{}': {err}",
-                            discovered.broadcast_url
+                            "hdi-helper: failed to index matched replay '{}': {err}",
+                            candidate.path.display()
                         );
                     }
                 }
             }
-
-            SourceJobResult::NotFound {
-                generation,
-                signature,
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!(
+                    "hdi-helper: warning: failed to scan replays directory '{}': {err}",
+                    dir.display()
+                );
             }
         }
+    }
+
+    // 2. Fall back to read-only live SourceTV discovery (`api.deadlock-api.com` + `console.log`).
+    if let Some(discovered) = discover_live_broadcast(roster, &ctx.live_discovery_config) {
+        let origin_label = match discovered.origin {
+            DiscoveryOrigin::Api => "api.deadlock-api.com",
+            DiscoveryOrigin::ConsoleLog => "console.log",
+            DiscoveryOrigin::ExplicitBroadcast => "--broadcast",
+        };
+        let live_cfg = LiveSourceConfig::from_discovered(&discovered, ctx.min_damage);
+        match LiveSourceTvAdapter::connect(live_cfg) {
+            Ok(adapter) => {
+                let label = adapter.broadcast_url().to_string();
+                let summary = format!(
+                    "Discovered live match {:?} via {origin_label}: {label} (sync_offset_ms={})",
+                    discovered.match_id, ctx.sync_offset_ms
+                );
+                return SourceJobResult::WatchingLive {
+                    generation,
+                    signature: Some(signature),
+                    match_id: discovered.match_id,
+                    label,
+                    source: Box::new(adapter),
+                    summary,
+                };
+            }
+            Err(err) => {
+                eprintln!(
+                    "hdi-helper: failed to connect to discovered live broadcast '{}': {err}",
+                    discovered.broadcast_url
+                );
+            }
+        }
+    }
+
+    SourceJobResult::NotFound {
+        generation,
+        signature,
     }
 }
 
@@ -399,7 +406,7 @@ fn run_helper_loop(
             if applied.status_changed {
                 status_sink.update(orchestrator.status_snapshot().clone());
             }
-            if is_fatal_explicit_error {
+            if !applied.stale_ignored && is_fatal_explicit_error {
                 exit_code = ExitCode::FAILURE;
                 stop_flag.store(true, Ordering::Release);
                 break;
@@ -469,9 +476,15 @@ fn main() -> ExitCode {
                     .spawn(move || run_helper_loop(config, worker_stop, worker_sink, true))
                     .expect("failed to spawn hdi-helper-loop thread");
 
-                let _ = ui::run_status_window(status_sink, Arc::clone(&stop_flag));
+                let ui_result = ui::run_status_window(status_sink, Arc::clone(&stop_flag));
                 stop_flag.store(true, Ordering::Release);
-                return helper_thread.join().unwrap_or(ExitCode::SUCCESS);
+                let worker_exit = helper_thread.join().unwrap_or(ExitCode::FAILURE);
+                if let Err(err) = ui_result {
+                    ui::attach_parent_console_if_needed();
+                    eprintln!("hdi-helper status window error: {err}");
+                    return ExitCode::FAILURE;
+                }
+                return worker_exit;
             }
 
             if config.headless {

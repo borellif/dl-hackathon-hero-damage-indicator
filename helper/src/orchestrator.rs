@@ -1278,4 +1278,50 @@ mod tests {
             Some(OrchestratorCommand::DiscoverAuto { .. })
         ));
     }
+
+    #[test]
+    fn full_twelve_hero_roster_triggers_auto_discovery() {
+        let config = Config::default();
+        let bridge_state = BridgeState::new();
+        let mut orch =
+            SessionOrchestrator::new(&config, 18791, HeroResolver::with_builtin_fallback());
+
+        let full_roster = vec![
+            "Infernus",
+            "Seven",
+            "Vindicta",
+            "Lady Geist",
+            "Abrams",
+            "Wraith",
+            "McGinnis",
+            "Paradox",
+            "Dynamo",
+            "Kelvin",
+            "Haze",
+            "Bebop",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        bridge_state.record_heartbeat(Heartbeat {
+            clock_raw: "3:00".to_string(),
+            clock_sec: Some(180.0),
+            slots: SLOT_COUNT,
+            heroes: full_roster,
+            dead_mask: 0,
+            seq: 1,
+            received_at: std::time::Instant::now(),
+        });
+
+        let step = orch.step(&bridge_state, 1_000);
+        assert!(matches!(
+            step.command,
+            Some(OrchestratorCommand::DiscoverAuto { .. })
+        ));
+        assert_eq!(
+            orch.status_snapshot().status,
+            HelperStatus::DiscoveringMatch
+        );
+    }
 }

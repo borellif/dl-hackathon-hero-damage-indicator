@@ -80,6 +80,10 @@ jobs:
         working-directory: helper
         run: cargo clippy --all-targets -- -D warnings
 
+      - name: Run Rust tests (Windows)
+        working-directory: helper
+        run: cargo test
+
       - name: Build Windows Release Binary
         working-directory: helper
         run: cargo build --release

@@ -33,15 +33,19 @@ impl StatusSink {
 
     /// Updates the displayed [`StatusSnapshot`] and requests an immediate window repaint.
     pub fn update(&self, next: StatusSnapshot) {
-        if let Ok(mut guard) = self.snapshot.lock() {
-            *guard = next;
-        }
+        let mut guard = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = next;
+        drop(guard);
+
         #[cfg(windows)]
         {
             let hwnd = self.hwnd.load(Ordering::Acquire);
             if hwnd != 0 {
-                // SAFETY: `hwnd` is registered only while the window is alive and cleared
-                // in `WM_DESTROY` before the window handle is invalidated.
+                // SAFETY: `PostMessageW` is thread-safe and Win32 safely rejects an invalid or
+                // concurrently destroyed `HWND` with a zero return value (no UB on TOCTOU race).
                 unsafe {
                     windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
                         hwnd,
@@ -60,8 +64,8 @@ impl StatusSink {
     pub fn snapshot(&self) -> StatusSnapshot {
         self.snapshot
             .lock()
-            .map(|guard| guard.clone())
-            .expect("status snapshot mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     #[cfg(windows)]
@@ -126,7 +130,7 @@ mod win32 {
     const REFRESH_TIMER_MS: u32 = 250;
 
     const WINDOW_WIDTH: i32 = 460;
-    const WINDOW_HEIGHT: i32 = 225;
+    const WINDOW_HEIGHT: i32 = 240;
 
     const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
         (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -291,6 +295,8 @@ mod win32 {
         }
 
         let headline = snap.status.headline();
+        let detail = snap.status.detail();
+        let headline_bottom = if detail.is_some() { 92 } else { 114 };
         unsafe {
             draw_text_line(
                 hdc,
@@ -301,14 +307,14 @@ mod win32 {
                     left: pad_x + 20,
                     top: 52,
                     right,
-                    bottom: 94,
+                    bottom: headline_bottom,
                 },
                 DT_LEFT | DT_WORDBREAK,
             );
         }
 
         // Optional secondary detail line (match ID / replay filename / guidance).
-        if let Some(detail) = snap.status.detail() {
+        if let Some(detail) = detail {
             unsafe {
                 draw_text_line(
                     hdc,
@@ -317,9 +323,9 @@ mod win32 {
                     &detail,
                     RECT {
                         left: pad_x + 20,
-                        top: 84,
+                        top: 86,
                         right,
-                        bottom: 110,
+                        bottom: 112,
                     },
                     DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
@@ -396,10 +402,12 @@ mod win32 {
                 if !ctx_ptr.is_null() {
                     let ctx = unsafe { &*ctx_ptr };
                     unsafe { paint_window(hwnd, ctx) };
+                    0
+                } else {
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
                 }
-                0
             }
-            WM_APP_STATUS_UPDATED | WM_TIMER => {
+            WM_APP_STATUS_UPDATED => {
                 if !ctx_ptr.is_null() {
                     let ctx = unsafe { &*ctx_ptr };
                     if ctx.stop_flag.load(Ordering::Acquire) {
@@ -408,6 +416,15 @@ mod win32 {
                     }
                 }
                 unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+                0
+            }
+            WM_TIMER => {
+                if !ctx_ptr.is_null() {
+                    let ctx = unsafe { &*ctx_ptr };
+                    if ctx.stop_flag.load(Ordering::Acquire) {
+                        unsafe { DestroyWindow(hwnd) };
+                    }
+                }
                 0
             }
             WM_CLOSE => {
@@ -425,6 +442,7 @@ mod win32 {
                     ctx.sink.set_hwnd(0);
                     ctx.stop_flag.store(true, Ordering::Release);
                 }
+                unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
                 unsafe { PostQuitMessage(0) };
                 0
             }
@@ -496,16 +514,24 @@ mod win32 {
         }
 
         let mut msg: MSG = unsafe { std::mem::zeroed() };
-        while unsafe { GetMessageW(&mut msg, 0, 0, 0) } > 0 {
-            unsafe {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+        loop {
+            let ret = unsafe { GetMessageW(&mut msg, 0, 0, 0) };
+            if ret > 0 {
+                unsafe {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            } else {
+                if ret < 0 {
+                    // Abnormal GetMessageW failure: ensure the window is torn down before dropping ctx.
+                    unsafe { DestroyWindow(hwnd) };
+                }
+                break;
             }
         }
 
         // Clean up context after window destruction completes.
         sink.set_hwnd(0);
-        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
         drop(unsafe { Box::from_raw(ctx_ptr) });
         stop_flag.store(true, Ordering::Release);
         Ok(())
