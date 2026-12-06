@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Verify Windows Release Bundle
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install protoc
+        uses: taiki-e/install-action@v2
+        with:
+          tool: protoc
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: helper
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check Rust formatting
+        working-directory: helper
+        run: cargo fmt --check
+
+      - name: Run Clippy
+        working-directory: helper
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run Rust tests
+        working-directory: helper
+        run: cargo test
+
+      - name: Run Python unit tests
+        run: python -W error -m unittest discover -s tools/tests -v
+
+      - name: Build Windows release binary
+        working-directory: helper
+        run: cargo build --release
+
+      - name: Stage release bundle and pack VPK
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -Path helper/target/release/hdi-helper.exe -Destination dist/hdi-helper-windows-x64.exe -Force
+          python tools/pack_vpk.py mod/compiled dist/hero_damage_indicator.vpk
+          python tools/verify_release_bundle.py --generate-sums dist
+          python tools/verify_release_bundle.py --verify-dist dist
+          python tools/verify_release_bundle.py --check-workflow .github/workflows/release.yml
+
+      - name: Upload dry-run workflow artifacts
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hdi-release-bundle-dry-run
+          path: |
+            dist/hdi-helper-windows-x64.exe
+            dist/hero_damage_indicator.vpk
+            dist/SHA256SUMS.txt
+          retention-days: 7
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" `
+            dist/hdi-helper-windows-x64.exe `
+            dist/hero_damage_indicator.vpk `
+            dist/SHA256SUMS.txt `
+            --title "Deadlock Hero Damage Indicator ${{ github.ref_name }}" `
+            --generate-notes
