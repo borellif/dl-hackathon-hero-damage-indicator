@@ -3,7 +3,7 @@ id: HDI-010
 title: "Spike: Live SourceTV Watch-Tab Verification & sync_offset_ms Calibration"
 type: spike
 epic: EPIC-04
-status: todo
+status: done
 verification_tier: tier-2
 branch: "feat/HDI-010-live-sourcetv-sync-calibration"
 blocked_by:
