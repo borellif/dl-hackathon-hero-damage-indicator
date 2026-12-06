@@ -555,11 +555,12 @@ fn handle_connection(mut stream: TcpStream, state: &BridgeState) {
 
     let _ = stream.write_all(response);
     let _ = stream.flush();
+    // Graceful TCP half-close (FIN) so Winsock never sends an abrupt RST before
+    // Panorama finishes reading the 68-byte PNG response body.
+    let _ = stream.shutdown(Shutdown::Write);
 
     if drain_excess {
-        // Half-close write side and briefly drain remaining unread bytes so the
-        // peer receives the 400 response cleanly instead of a TCP RST.
-        let _ = stream.shutdown(Shutdown::Write);
+        // Briefly drain remaining unread bytes so the peer receives the 400 response cleanly.
         let _ = stream.set_read_timeout(Some(Duration::from_millis(25)));
         let mut discard = [0u8; 1024];
         let mut drained = 0usize;

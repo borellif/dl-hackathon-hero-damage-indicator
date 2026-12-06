@@ -16,7 +16,7 @@ use crate::source::{MatchSource, SourceKind};
 
 /// Clear active highlights (and in `auto` mode detach the active match source) if no
 /// Panorama `/heartbeat` arrives for this duration.
-pub const HEARTBEAT_STALE_MS: u64 = 5_000;
+pub const HEARTBEAT_STALE_MS: u64 = 2_500;
 
 /// Cooldown between repeated `auto` discovery scans for the same unmatched roster.
 pub const AUTO_SCAN_RETRY_MS: u64 = 5_000;
