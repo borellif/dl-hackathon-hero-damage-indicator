@@ -2,7 +2,7 @@
 id: EPIC-04
 title: "Match Source Adapters & Caster-Friendly Helper App"
 type: epic
-status: in_progress
+status: done
 stories:
   - HDI-008
   - HDI-009

@@ -3,7 +3,7 @@ id: HDI-011
 title: "Zero-Terminal Caster Status Window & Unified auto Mode UX"
 type: story
 epic: EPIC-04
-status: todo
+status: done
 verification_tier: tier-2
 branch: "feat/HDI-011-caster-status-window-auto-mode"
 blocked_by:
