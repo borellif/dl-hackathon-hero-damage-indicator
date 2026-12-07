@@ -3,6 +3,7 @@
 		<include src="s2r://panorama/styles/custom/hdi_highlight.vcss_c" />
 	</styles>
 	<Panel class="HdiHighlightRoot" hittest="false" hittestchildren="false">
+		<Image id="HdiWedgeShape" class="HdiWedgeShape" src="s2r://panorama/images/hud/top_bar/coin_background_selected.vsvg" scaling="stretch-to-fit-preserve-aspect" hittest="false" />
 		<Panel id="HdiPortraitRing" class="HdiPortraitRing" hittest="false" />
 	</Panel>
 </root>

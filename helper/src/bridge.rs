@@ -178,6 +178,40 @@ pub struct Heartbeat {
     pub received_at: Instant,
 }
 
+/// Visual geometry for top-bar **Portrait Highlight** overlays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HighlightShape {
+    /// Crisp 3px circular border + subtle translucent fill around `#HeroImageArea`.
+    #[default]
+    Circle,
+    /// Native Deadlock spectate-style tapered wedge (`coin_background_selected.vsvg`) behind the Hero portrait.
+    Wedge,
+}
+
+impl HighlightShape {
+    /// Canonical lowercase identifier used in query parameters and `hdi_settings.toml`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Circle => "circle",
+            Self::Wedge => "wedge",
+        }
+    }
+
+    /// Parses `"circle"` or `"wedge"` (case-insensitive).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("circle") {
+            Some(Self::Circle)
+        } else if trimmed.eq_ignore_ascii_case("wedge") {
+            Some(Self::Wedge)
+        } else {
+            None
+        }
+    }
+}
+
 /// Validated in-game **Spectator** mod highlight settings synchronized over `GET /settings`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HighlightSettings {
@@ -189,6 +223,8 @@ pub struct HighlightSettings {
     pub hold_ms: u64,
     /// Panorama fade-out duration in milliseconds (`0..=1500`, default `350`).
     pub fade_ms: u64,
+    /// Visual indicator shape (`Circle` or `Wedge`, default `Circle`).
+    pub shape: HighlightShape,
 }
 
 impl Default for HighlightSettings {
@@ -198,6 +234,7 @@ impl Default for HighlightSettings {
             alpha: DEFAULT_HIGHLIGHT_ALPHA,
             hold_ms: DEFAULT_HOLD_MS,
             fade_ms: DEFAULT_FADE_MS,
+            shape: HighlightShape::Circle,
         }
     }
 }
@@ -212,6 +249,7 @@ impl HighlightSettings {
             alpha: self.alpha.min(100),
             hold_ms: self.hold_ms.clamp(MIN_HOLD_MS, MAX_HOLD_MS),
             fade_ms: self.fade_ms.clamp(MIN_FADE_MS, MAX_FADE_MS),
+            shape: self.shape,
         }
     }
 
@@ -224,8 +262,13 @@ impl HighlightSettings {
 color = \"{}\"\n\
 alpha = {}\n\
 hold_ms = {}\n\
-fade_ms = {}\n",
-            clean.color, clean.alpha, clean.hold_ms, clean.fade_ms
+fade_ms = {}\n\
+shape = \"{}\"\n",
+            clean.color,
+            clean.alpha,
+            clean.hold_ms,
+            clean.fade_ms,
+            clean.shape.as_str()
         )
     }
 
@@ -273,6 +316,11 @@ fade_ms = {}\n",
                     if let Ok(parsed) = val.parse::<i64>() {
                         settings.fade_ms =
                             parsed.clamp(MIN_FADE_MS as i64, MAX_FADE_MS as i64) as u64;
+                    }
+                }
+                "shape" => {
+                    if let Some(shape) = HighlightShape::parse(val) {
+                        settings.shape = shape;
                     }
                 }
                 _ => {}
@@ -1092,7 +1140,13 @@ fn route_request(request_head: &str, state: &BridgeState) -> RouteOutcome {
     if path == "/settings/ba" {
         let s = state.settings();
         let (_, _, b) = s.rgb_bytes();
-        let png = encode_transparent_1bit_png((u32::from(b) + 1) * 2, (u32::from(s.alpha) + 1) * 2);
+        let alpha_and_shape = u32::from(s.alpha)
+            + if s.shape == HighlightShape::Wedge {
+                128
+            } else {
+                0
+            };
+        let png = encode_transparent_1bit_png((u32::from(b) + 1) * 2, (alpha_and_shape + 1) * 2);
         return RouteOutcome::DynamicPng(png);
     }
 
@@ -1176,6 +1230,11 @@ fn apply_settings_query(query: &str, current: &HighlightSettings) -> HighlightSe
             "fade_ms" => {
                 if let Ok(parsed) = trimmed.parse::<i64>() {
                     next.fade_ms = parsed.clamp(MIN_FADE_MS as i64, MAX_FADE_MS as i64) as u64;
+                }
+            }
+            "shape" => {
+                if let Some(shape) = HighlightShape::parse(trimmed) {
+                    next.shape = shape;
                 }
             }
             _ => {}
@@ -1819,10 +1878,10 @@ mod tests {
         let server = BridgeServer::bind(0, Arc::clone(&state)).expect("bind loopback");
         let addr = server.local_addr();
 
-        // Valid update with URL-encoded '#' color, opacity, hold_ms, and fade_ms.
+        // Valid update with URL-encoded '#' color, opacity, hold_ms, fade_ms, and wedge shape.
         let resp = send_raw_request(
             addr,
-            b"GET /settings?color=%2300e5ff&alpha=75&hold_ms=1200&fade_ms=500&t=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            b"GET /settings?color=%2300e5ff&alpha=75&hold_ms=1200&fade_ms=500&shape=wedge&t=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
         );
         assert_eq!(resp.status_code(), 200);
         assert_eq!(resp.body, TRANSPARENT_1X1_PNG);
@@ -1834,13 +1893,14 @@ mod tests {
                 alpha: 75,
                 hold_ms: 1200,
                 fade_ms: 500,
+                shape: HighlightShape::Wedge,
             }
         );
 
-        // Out-of-range values clamp cleanly; invalid color preserves previous color.
+        // Out-of-range values clamp cleanly; invalid color and shape preserve previous values.
         let resp2 = send_raw_request(
             addr,
-            b"GET /settings?color=nothex&alpha=250&hold_ms=99999&fade_ms=-20&t=2 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            b"GET /settings?color=nothex&alpha=250&hold_ms=99999&fade_ms=-20&shape=triangle&t=2 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
         );
         assert_eq!(resp2.status_code(), 200);
         assert_eq!(state.settings_version(), 2);
@@ -1851,13 +1911,14 @@ mod tests {
                 alpha: 100,
                 hold_ms: MAX_HOLD_MS,
                 fade_ms: MIN_FADE_MS,
+                shape: HighlightShape::Wedge,
             }
         );
 
-        // Lower bound clamping on hold_ms & alpha.
+        // Lower bound clamping on hold_ms & alpha, plus explicit circle shape.
         let resp3 = send_raw_request(
             addr,
-            b"GET /settings?color=22aa44&alpha=-5&hold_ms=10&fade_ms=9999&t=3 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            b"GET /settings?color=22aa44&alpha=-5&hold_ms=10&fade_ms=9999&shape=circle&t=3 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
         );
         assert_eq!(resp3.status_code(), 200);
         assert_eq!(
@@ -1867,10 +1928,11 @@ mod tests {
                 alpha: 0,
                 hold_ms: MIN_HOLD_MS,
                 fade_ms: MAX_FADE_MS,
+                shape: HighlightShape::Circle,
             }
         );
 
-        // reset=1 restores exact production defaults (#FF5A00, 100%, 650ms, 350ms).
+        // reset=1 restores exact production defaults (#FF5A00, 100%, 650ms, 350ms, Circle).
         let resp_reset = send_raw_request(
             addr,
             b"GET /settings?reset=1&t=4 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
@@ -1881,6 +1943,7 @@ mod tests {
         assert_eq!(state.settings().alpha, 100);
         assert_eq!(state.settings().hold_ms, 650);
         assert_eq!(state.settings().fade_ms, 350);
+        assert_eq!(state.settings().shape, HighlightShape::Circle);
 
         server.shutdown();
     }
@@ -1892,6 +1955,7 @@ mod tests {
             alpha: 80,
             hold_ms: 950,
             fade_ms: 450,
+            shape: HighlightShape::Wedge,
         };
         let toml = custom.to_toml_string();
         let parsed = HighlightSettings::from_toml_str(&toml);
@@ -1902,15 +1966,18 @@ mod tests {
                 alpha: 80,
                 hold_ms: 950,
                 fade_ms: 450,
+                shape: HighlightShape::Wedge,
             }
         );
 
-        let malformed = "color = \"bad\"\nalpha = 999\nhold_ms = 5\nfade_ms = 9999\n";
+        let malformed =
+            "color = \"bad\"\nalpha = 999\nhold_ms = 5\nfade_ms = 9999\nshape = \"hexagon\"\n";
         let sanitized = HighlightSettings::from_toml_str(malformed);
         assert_eq!(sanitized.color, DEFAULT_HIGHLIGHT_COLOR);
         assert_eq!(sanitized.alpha, 100);
         assert_eq!(sanitized.hold_ms, MIN_HOLD_MS);
         assert_eq!(sanitized.fade_ms, MAX_FADE_MS);
+        assert_eq!(sanitized.shape, HighlightShape::Circle);
     }
 
     #[test]
@@ -1920,6 +1987,7 @@ mod tests {
             alpha: 75,
             hold_ms: 1_250,
             fade_ms: 450,
+            shape: HighlightShape::Wedge,
         };
         let state = Arc::new(BridgeState::with_settings(persisted));
         let server = BridgeServer::bind(0, Arc::clone(&state)).expect("bind loopback");
@@ -1950,7 +2018,10 @@ mod tests {
             b"GET /settings/ba?t=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
         );
         assert_eq!(ba.status_code(), 200);
-        assert_eq!(parse_png_dims(&ba.body), ((0x34 + 1) * 2, (75 + 1) * 2));
+        assert_eq!(
+            parse_png_dims(&ba.body),
+            ((0x34 + 1) * 2, (75 + 128 + 1) * 2)
+        );
 
         let timing = send_raw_request(
             addr,

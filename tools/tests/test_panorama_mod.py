@@ -125,7 +125,11 @@ class PanoramaXmlAndCssSpecTests(unittest.TestCase):
             "HdiColorWheel",
             "HdiWheelCursor",
             "HdiPreviewRing",
+            "HdiPreviewWedge",
             "HdiPreviewSouls",
+            "HdiHexInput",
+            "HdiShapeCircleBtn",
+            "HdiShapeWedgeBtn",
             "HdiValueTrack",
             "HdiAlphaTrack",
             "HdiHoldTrack",
@@ -210,6 +214,7 @@ class PanoramaBridgeScriptTests(unittest.TestCase):
         self.assertIn('"&alpha="', self.js_text)
         self.assertIn('"&hold_ms="', self.js_text)
         self.assertIn('"&fade_ms="', self.js_text)
+        self.assertIn('"&shape="', self.js_text)
         self.assertIn('"&reset=1"', self.js_text)
         self.assertIn("file://{resources}/layout/custom/hdi_settings.xml", self.js_text)
         self.assertIn("FeedbackRow", self.js_text)

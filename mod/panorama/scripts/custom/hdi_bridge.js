@@ -17,6 +17,7 @@
 	const DEFAULT_ALPHA_PCT = 100;
 	const DEFAULT_HOLD_MS = 650;
 	const DEFAULT_FADE_MS = 350;
+	const DEFAULT_SHAPE = "circle";
 	const DEFAULT_HUE = 21.176;
 	const DEFAULT_SAT = 1.0;
 	const DEFAULT_VAL = 1.0;
@@ -52,6 +53,7 @@
 		alphaPct: DEFAULT_ALPHA_PCT,
 		holdMs: DEFAULT_HOLD_MS,
 		fadeMs: DEFAULT_FADE_MS,
+		shape: DEFAULT_SHAPE,
 	};
 
 	let spectatorActive = false;
@@ -76,12 +78,14 @@
 		g: null,
 		b: null,
 		alpha: null,
+		shape: null,
 		holdMs: null,
 		fadeMs: null,
 	};
 
 	let settingsUiInitialized = false;
 	let settingsModalOpen = false;
+	let suppressHexInputEvent = false;
 	let previewAnimGen = 0;
 	let escMenuPanel = null;
 	let toggleBtnPanel = null;
@@ -91,9 +95,14 @@
 	let settingsModalPanel = null;
 	let wheelCursorPanel = null;
 	let previewRingPanel = null;
+	let previewWedgePanel = null;
 	let previewSoulsPanel = null;
 	let hexSwatchPanel = null;
-	let hexReadoutLabel = null;
+	let hexInputPanel = null;
+	let hexAlphaBadgeLabel = null;
+	let shapeReadoutLabel = null;
+	let shapeCircleBtn = null;
+	let shapeWedgeBtn = null;
 	let valueReadoutLabel = null;
 	let alphaReadoutLabel = null;
 	let holdReadoutLabel = null;
@@ -205,6 +214,24 @@
 		}
 		const s = max === 0 ? 0 : d / max;
 		return { h: h, s: s, v: max };
+	}
+
+	function parseHexColor(raw) {
+		if (!raw) {
+			return null;
+		}
+		const trimmed = String(raw).trim();
+		const hex = trimmed.charAt(0) === "#" ? trimmed.slice(1) : trimmed;
+		if (!/^[0-9a-fA-F]{6}$/.test(hex)) {
+			return null;
+		}
+		const upper = hex.toUpperCase();
+		return {
+			hex: "#" + upper,
+			r: parseInt(upper.slice(0, 2), 16),
+			g: parseInt(upper.slice(2, 4), 16),
+			b: parseInt(upper.slice(4, 6), 16),
+		};
 	}
 
 	function colorWithAlphaPct(rgbHex, alphaPct) {
@@ -443,6 +470,7 @@
 		settings.val = clamp(hsv.v, MIN_VAL_PCT / 100.0, MAX_VAL_PCT / 100.0);
 		settings.color = "#" + byteToHex(r) + byteToHex(g) + byteToHex(b);
 		settings.alphaPct = clamp(hydratedParts.alpha, MIN_ALPHA_PCT, MAX_ALPHA_PCT);
+		settings.shape = hydratedParts.shape === "wedge" ? "wedge" : "circle";
 		settings.holdMs = clamp(hydratedParts.holdMs, MIN_HOLD_MS, MAX_HOLD_MS);
 		settings.fadeMs = clamp(hydratedParts.fadeMs, MIN_FADE_MS, MAX_FADE_MS);
 
@@ -457,7 +485,9 @@
 				settings.holdMs +
 				"ms hold, " +
 				settings.fadeMs +
-				"ms fade)."
+				"ms fade, " +
+				settings.shape +
+				")."
 		);
 	}
 
@@ -558,7 +588,13 @@
 								hydratedParts.g = hVal;
 							} else if (pid === "HdiSyncBaImg") {
 								hydratedParts.b = wVal;
-								hydratedParts.alpha = hVal;
+								if (hVal >= 128) {
+									hydratedParts.shape = "wedge";
+									hydratedParts.alpha = hVal - 128;
+								} else {
+									hydratedParts.shape = "circle";
+									hydratedParts.alpha = hVal;
+								}
 							} else if (pid === "HdiSyncTimingImg") {
 								hydratedParts.holdMs = wVal * 10;
 								hydratedParts.fadeMs = hVal * 10;
@@ -609,7 +645,9 @@
 				"&hold_ms=" +
 				Math.round(settings.holdMs) +
 				"&fade_ms=" +
-				Math.round(settings.fadeMs);
+				Math.round(settings.fadeMs) +
+				"&shape=" +
+				encodeURIComponent(settings.shape);
 			if (isReset) {
 				url += "&reset=1";
 			}
@@ -618,16 +656,52 @@
 		} catch (e) {}
 	}
 
+	function positionRingForShape(ring) {
+		if (!isValid(ring)) {
+			return;
+		}
+		try {
+			const area = ring.GetParent();
+			if (!isValid(area)) {
+				return;
+			}
+			const isWedge = settings.shape === "wedge";
+			if (isWedge) {
+				const heroImg = area.FindChildTraverse("HeroImage");
+				if (isValid(heroImg) && heroImg.GetParent() === area) {
+					area.MoveChildBefore(ring, heroImg);
+					ring.style.zIndex = "1";
+					return;
+				}
+			}
+			const lastIdx = area.GetChildCount() - 1;
+			if (lastIdx >= 0) {
+				const lastChild = area.GetChild(lastIdx);
+				if (isValid(lastChild) && lastChild !== ring) {
+					area.MoveChildAfter(ring, lastChild);
+				}
+			}
+			ring.style.zIndex = "50";
+		} catch (e) {}
+	}
+
 	function styleRingPanel(ring) {
 		if (!isValid(ring)) {
 			return;
 		}
 		try {
+			const isWedge = settings.shape === "wedge";
+			ring.SetHasClass("HdiShapeWedge", isWedge);
 			ring.style.animationDuration = currentFadeCss();
+			positionRingForShape(ring);
 			const inner = ring.FindChildTraverse("HdiPortraitRing");
 			if (isValid(inner)) {
 				inner.style.border = "3px solid " + currentBorderColor();
 				inner.style.backgroundColor = currentFillColor();
+			}
+			const wedge = ring.FindChildTraverse("HdiWedgeShape");
+			if (isValid(wedge)) {
+				wedge.style.washColor = currentBorderColor();
 			}
 		} catch (e) {}
 	}
@@ -664,9 +738,39 @@
 			} catch (e) {}
 		}
 
-		if (isValid(hexReadoutLabel)) {
+		if (isValid(hexInputPanel)) {
 			try {
-				hexReadoutLabel.text = settings.color + "  " + Math.round(settings.alphaPct) + "%";
+				const cur = String(hexInputPanel.text || "").trim().toUpperCase();
+				if (cur !== settings.color) {
+					suppressHexInputEvent = true;
+					hexInputPanel.text = settings.color;
+					suppressHexInputEvent = false;
+				}
+			} catch (e) {
+				suppressHexInputEvent = false;
+			}
+		}
+
+		if (isValid(hexAlphaBadgeLabel)) {
+			try {
+				hexAlphaBadgeLabel.text = Math.round(settings.alphaPct) + "%";
+			} catch (e) {}
+		}
+
+		const isWedge = settings.shape === "wedge";
+		if (isValid(shapeReadoutLabel)) {
+			try {
+				shapeReadoutLabel.text = isWedge ? "Spectate Wedge" : "Circle Ring";
+			} catch (e) {}
+		}
+		if (isValid(shapeCircleBtn)) {
+			try {
+				shapeCircleBtn.SetHasClass("HdiShapeSelected", !isWedge);
+			} catch (e) {}
+		}
+		if (isValid(shapeWedgeBtn)) {
+			try {
+				shapeWedgeBtn.SetHasClass("HdiShapeSelected", isWedge);
 			} catch (e) {}
 		}
 
@@ -696,8 +800,16 @@
 
 		if (isValid(previewRingPanel)) {
 			try {
+				previewRingPanel.visible = !isWedge;
 				previewRingPanel.style.border = "3px solid " + borderCol;
 				previewRingPanel.style.backgroundColor = fillCol;
+			} catch (e) {}
+		}
+
+		if (isValid(previewWedgePanel)) {
+			try {
+				previewWedgePanel.visible = isWedge;
+				previewWedgePanel.style.washColor = borderCol;
 			} catch (e) {}
 		}
 
@@ -805,6 +917,25 @@
 		commitSettings(false);
 	}
 
+	function setColorFromHex(raw) {
+		const parsed = parseHexColor(raw);
+		if (!parsed) {
+			return false;
+		}
+		const hsv = rgbToHsv(parsed.r, parsed.g, parsed.b);
+		settings.hue = hsv.h;
+		settings.sat = hsv.s;
+		settings.val = clamp(hsv.v, MIN_VAL_PCT / 100.0, MAX_VAL_PCT / 100.0);
+		settings.color = parsed.hex;
+		commitSettings(false);
+		return true;
+	}
+
+	function setShape(shape) {
+		settings.shape = shape === "wedge" ? "wedge" : "circle";
+		commitSettings(false);
+	}
+
 	function setFadeMs(fadeMs) {
 		settings.fadeMs = clamp(Math.round(fadeMs), MIN_FADE_MS, MAX_FADE_MS);
 		commitSettings(false);
@@ -818,12 +949,15 @@
 		settings.alphaPct = DEFAULT_ALPHA_PCT;
 		settings.holdMs = DEFAULT_HOLD_MS;
 		settings.fadeMs = DEFAULT_FADE_MS;
+		settings.shape = DEFAULT_SHAPE;
 		commitSettings(true);
-		log("Reset highlight settings to defaults (#FF5A00, 100%, 650ms hold, 350ms fade).");
+		log("Reset highlight settings to defaults (#FF5A00, 100%, 650ms hold, 350ms fade, circle).");
 	}
 
 	function triggerPreviewCycle() {
-		if (!isValid(previewRingPanel) || !isValid(previewSoulsPanel)) {
+		const activeVisual =
+			settings.shape === "wedge" ? previewWedgePanel : previewRingPanel;
+		if (!isValid(activeVisual) || !isValid(previewSoulsPanel)) {
 			return;
 		}
 		previewAnimGen += 1;
@@ -834,30 +968,30 @@
 		const holdSec = settings.holdMs / 1000.0;
 
 		try {
-			previewRingPanel.style.transitionDuration = "0.0s";
-			previewRingPanel.style.opacity = "1.0";
+			activeVisual.style.transitionDuration = "0.0s";
+			activeVisual.style.opacity = "1.0";
 			previewSoulsPanel.style.transitionDuration = "0.0s";
 			previewSoulsPanel.style.backgroundColor = borderCol;
 		} catch (e) {}
 
 		$.Schedule(holdSec, function () {
-			if (previewAnimGen !== gen || !isValid(previewRingPanel) || !isValid(previewSoulsPanel)) {
+			if (previewAnimGen !== gen || !isValid(activeVisual) || !isValid(previewSoulsPanel)) {
 				return;
 			}
 			try {
-				previewRingPanel.style.transitionDuration = fadeCss;
-				previewRingPanel.style.opacity = "0.0";
+				activeVisual.style.transitionDuration = fadeCss;
+				activeVisual.style.opacity = "0.0";
 				previewSoulsPanel.style.transitionDuration = fadeCss;
 				previewSoulsPanel.style.backgroundColor = "#242B38";
 			} catch (e) {}
 
 			$.Schedule(fadeSec + 0.45, function () {
-				if (previewAnimGen !== gen || !isValid(previewRingPanel) || !isValid(previewSoulsPanel)) {
+				if (previewAnimGen !== gen || !isValid(activeVisual) || !isValid(previewSoulsPanel)) {
 					return;
 				}
 				try {
-					previewRingPanel.style.transitionDuration = "0.15s";
-					previewRingPanel.style.opacity = "1.0";
+					activeVisual.style.transitionDuration = "0.15s";
+					activeVisual.style.opacity = "1.0";
 					previewSoulsPanel.style.transitionDuration = "0.15s";
 					previewSoulsPanel.style.backgroundColor = currentBorderColor();
 				} catch (e) {}
@@ -1120,9 +1254,14 @@
 
 		wheelCursorPanel = settingsModalPanel.FindChildTraverse("HdiWheelCursor");
 		previewRingPanel = settingsModalPanel.FindChildTraverse("HdiPreviewRing");
+		previewWedgePanel = settingsModalPanel.FindChildTraverse("HdiPreviewWedge");
 		previewSoulsPanel = settingsModalPanel.FindChildTraverse("HdiPreviewSouls");
 		hexSwatchPanel = settingsModalPanel.FindChildTraverse("HdiHexSwatch");
-		hexReadoutLabel = settingsModalPanel.FindChildTraverse("HdiHexReadout");
+		hexInputPanel = settingsModalPanel.FindChildTraverse("HdiHexInput");
+		hexAlphaBadgeLabel = settingsModalPanel.FindChildTraverse("HdiHexAlphaBadge");
+		shapeReadoutLabel = settingsModalPanel.FindChildTraverse("HdiShapeReadout");
+		shapeCircleBtn = settingsModalPanel.FindChildTraverse("HdiShapeCircleBtn");
+		shapeWedgeBtn = settingsModalPanel.FindChildTraverse("HdiShapeWedgeBtn");
 		valueReadoutLabel = settingsModalPanel.FindChildTraverse("HdiValueReadout");
 		alphaReadoutLabel = settingsModalPanel.FindChildTraverse("HdiAlphaReadout");
 		holdReadoutLabel = settingsModalPanel.FindChildTraverse("HdiHoldReadout");
@@ -1196,6 +1335,24 @@
 		wireBtn("HdiTestFadeBtn", function () {
 			triggerPreviewCycle();
 		});
+		wireBtn("HdiShapeCircleBtn", function () {
+			setShape("circle");
+		});
+		wireBtn("HdiShapeWedgeBtn", function () {
+			setShape("wedge");
+		});
+		if (isValid(hexInputPanel)) {
+			const handleHexEntry = function () {
+				if (suppressHexInputEvent || !isValid(hexInputPanel)) {
+					return;
+				}
+				try {
+					setColorFromHex(hexInputPanel.text);
+				} catch (e) {}
+			};
+			hexInputPanel.SetPanelEvent("ontextentrychange", handleHexEntry);
+			hexInputPanel.SetPanelEvent("oninputsubmit", handleHexEntry);
+		}
 		wireBtn("HdiValueMinusBtn", function () {
 			setColorFromHsv(settings.hue, settings.sat, settings.val - 0.05);
 		});
@@ -1527,6 +1684,7 @@
 					hydratedParts.g = null;
 					hydratedParts.b = null;
 					hydratedParts.alpha = null;
+					hydratedParts.shape = null;
 					hydratedParts.holdMs = null;
 					hydratedParts.fadeMs = null;
 					if (stagingAllowed) {

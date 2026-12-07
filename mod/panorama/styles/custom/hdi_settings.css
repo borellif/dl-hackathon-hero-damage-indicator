@@ -168,10 +168,23 @@
 
 .HdiPreviewCoinStage
 {
-	width: 84px;
-	height: 84px;
+	width: 86px;
+	height: 92px;
 	horizontal-align: center;
 	margin-bottom: 6px;
+}
+
+.HdiPreviewWedge
+{
+	width: 82px;
+	height: 92px;
+	horizontal-align: center;
+	vertical-align: bottom;
+	wash-color: #FF5A00;
+	opacity: 1.0;
+	visibility: collapse;
+	transition-property: opacity;
+	transition-timing-function: ease-out;
 }
 
 .HdiPreviewPortraitBg
@@ -179,7 +192,8 @@
 	width: 72px;
 	height: 72px;
 	horizontal-align: center;
-	vertical-align: center;
+	vertical-align: bottom;
+	margin-bottom: 6px;
 	border-radius: 50%;
 	background-color: #2B3342;
 	border: 1px solid #485368;
@@ -200,7 +214,8 @@
 	width: 76px;
 	height: 76px;
 	horizontal-align: center;
-	vertical-align: center;
+	vertical-align: bottom;
+	margin-bottom: 4px;
 	border-radius: 50%;
 	border: 3px solid #FF5A00;
 	background-color: #FF5A0040;
@@ -241,22 +256,79 @@
 
 .HdiHexSwatch
 {
-	width: 16px;
-	height: 16px;
+	width: 18px;
+	height: 18px;
 	vertical-align: center;
 	border-radius: 3px;
 	border: 1px solid #FFFFFF88;
 	background-color: #FF5A00;
-	margin-right: 8px;
+	margin-right: 6px;
 }
 
-.HdiHexLabel
+.HdiHexInput
 {
+	width: fill-parent-flow(1.0);
+	height: 26px;
 	vertical-align: center;
-	color: #EEF1F7;
+	background-color: #10141B;
+	border: 1px solid #3A4354;
+	border-radius: 4px;
+	padding: 2px 6px;
+	color: #F4F6FA;
 	font-size: 13px;
 	font-weight: bold;
+}
+
+.HdiHexInput:focus
+{
+	border: 1px solid #FF5A00;
+}
+
+.HdiHexAlphaBadge
+{
+	vertical-align: center;
+	margin-left: 6px;
+	color: #B4BDCE;
+	font-size: 12px;
+	font-weight: bold;
+}
+
+.HdiShapeRow
+{
+	width: 100%;
+	flow-children: right;
+	height: 28px;
+}
+
+.HdiShapeBtn
+{
 	width: fill-parent-flow(1.0);
+	height: 28px;
+	background-color: #1F2531;
+	border: 1px solid #353E50;
+	border-radius: 4px;
+	margin-right: 6px;
+}
+
+.HdiShapeBtn:hover
+{
+	background-color: #2A3242;
+	border: 1px solid #8A95AA;
+}
+
+.HdiShapeBtn.HdiShapeSelected
+{
+	background-color: #2E231D;
+	border: 1px solid #FF5A00;
+}
+
+.HdiShapeBtnLabel
+{
+	horizontal-align: center;
+	vertical-align: center;
+	color: #F2F4F8;
+	font-size: 12px;
+	font-weight: bold;
 }
 
 .HdiTestFadeBtn

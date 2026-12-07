@@ -650,8 +650,12 @@ impl SessionOrchestrator {
 
         if let Some(ref updated) = step.settings_updated {
             log_lines.push(format!(
-                "Updated in-game Spectator settings: color={}, alpha={}%, hold_ms={}, fade_ms={}",
-                updated.color, updated.alpha, updated.hold_ms, updated.fade_ms
+                "Updated in-game Spectator settings: color={}, alpha={}%, hold_ms={}, fade_ms={}, shape={}",
+                updated.color,
+                updated.alpha,
+                updated.hold_ms,
+                updated.fade_ms,
+                updated.shape.as_str()
             ));
         }
 
@@ -1365,6 +1369,7 @@ mod tests {
             alpha: 85,
             hold_ms: 1_400,
             fade_ms: 600,
+            shape: crate::bridge::HighlightShape::Wedge,
         });
         let step1 = session.step(&bridge_state, 1_000);
         assert_eq!(session.engine_hold_ms(), 1_400);
@@ -1375,6 +1380,7 @@ mod tests {
                 alpha: 85,
                 hold_ms: 1_400,
                 fade_ms: 600,
+                shape: crate::bridge::HighlightShape::Wedge,
             })
         );
 

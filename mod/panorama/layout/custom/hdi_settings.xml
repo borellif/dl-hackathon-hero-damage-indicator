@@ -27,6 +27,7 @@
 					<Label class="HdiSectionLabel" text="Live Preview" />
 					<Panel class="HdiPreviewBox" hittest="false" hittestchildren="true">
 						<Panel class="HdiPreviewCoinStage" hittest="false">
+							<Image id="HdiPreviewWedge" class="HdiPreviewWedge" src="s2r://panorama/images/hud/top_bar/coin_background_selected.vsvg" scaling="stretch-to-fit-preserve-aspect" hittest="false" />
 							<Panel class="HdiPreviewPortraitBg" hittest="false">
 								<Label class="HdiPreviewHeroGlyph" text="HERO" hittest="false" />
 							</Panel>
@@ -35,14 +36,30 @@
 						<Panel id="HdiPreviewSouls" class="HdiPreviewSoulsPill" hittest="false">
 							<Label id="HdiPreviewSoulsLabel" class="HdiPreviewSoulsText" text="12.4k" hittest="false" />
 						</Panel>
-						<Panel class="HdiHexReadoutRow" hittest="false">
+						<Panel class="HdiHexReadoutRow" hittest="false" hittestchildren="true">
 							<Panel id="HdiHexSwatch" class="HdiHexSwatch" hittest="false" />
-							<Label id="HdiHexReadout" class="HdiHexLabel" text="#FF5A00  100%" hittest="false" />
+							<TextEntry id="HdiHexInput" class="HdiHexInput" maxchars="7" text="#FF5A00" />
+							<Label id="HdiHexAlphaBadge" class="HdiHexAlphaBadge" text="100%" hittest="false" />
 						</Panel>
 						<Button id="HdiTestFadeBtn" class="HdiTestFadeBtn" hittest="true">
 							<Label class="HdiTestFadeLabel" text="Test Hold &amp; Fade" hittest="false" />
 						</Button>
 					</Panel>
+				</Panel>
+			</Panel>
+
+			<Panel class="HdiControlGroup" hittest="false" hittestchildren="true">
+				<Panel class="HdiControlHeader" hittest="false">
+					<Label class="HdiControlName" text="Indicator Style" />
+					<Label id="HdiShapeReadout" class="HdiControlValue" text="Circle" />
+				</Panel>
+				<Panel class="HdiShapeRow" hittest="false" hittestchildren="true">
+					<Button id="HdiShapeCircleBtn" class="HdiShapeBtn HdiShapeSelected" hittest="true">
+						<Label class="HdiShapeBtnLabel" text="Circle Ring" hittest="false" />
+					</Button>
+					<Button id="HdiShapeWedgeBtn" class="HdiShapeBtn" hittest="true">
+						<Label class="HdiShapeBtnLabel" text="Spectate Wedge" hittest="false" />
+					</Button>
 				</Panel>
 			</Panel>
 
