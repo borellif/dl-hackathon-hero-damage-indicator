@@ -692,7 +692,6 @@
 			const borderCol = currentBorderColor();
 			const fillCol = currentFillColor();
 			ring.SetHasClass("HdiShapeWedge", isWedge);
-			ring.style.animationDuration = currentFadeCss();
 			const inner = ring.FindChildTraverse("HdiPortraitRing");
 			if (isValid(inner)) {
 				inner.style.border = "3px solid " + borderCol;
@@ -1437,24 +1436,41 @@
 		return null;
 	}
 
-	function setRingState(ring, active, instantClear) {
+	function setRingState(idx, ring, active, instantClear) {
 		if (!isValid(ring)) {
 			return;
 		}
+		const gen = idx >= 0 ? slotStateGen[idx] : 0;
 		try {
+			ring.style.transitionProperty = "opacity";
+			ring.style.transitionTimingFunction = "ease-out";
 			if (active) {
+				ring.style.transitionDuration = "0.0s";
+				ring.style.opacity = "1.0";
 				ring.SetHasClass("HdiInstantClear", false);
 				ring.SetHasClass("HdiFadeOut", false);
 				ring.SetHasClass("HdiActive", true);
+				if (idx >= 0) {
+					$.Schedule(SOULS_ARM_DELAY_SEC, function () {
+						if (slotStateGen[idx] === gen && slotActive[idx] && isValid(ring)) {
+							try {
+								ring.style.transitionDuration = currentFadeCss();
+							} catch (e) {}
+						}
+					});
+				}
 			} else if (instantClear || settings.fadeMs === 0) {
+				ring.style.transitionDuration = "0.0s";
+				ring.style.opacity = "0.0";
 				ring.SetHasClass("HdiActive", false);
 				ring.SetHasClass("HdiFadeOut", false);
 				ring.SetHasClass("HdiInstantClear", true);
 			} else {
-				ring.style.animationDuration = currentFadeCss();
+				ring.style.transitionDuration = currentFadeCss();
+				ring.style.opacity = "0.0";
 				ring.SetHasClass("HdiActive", false);
 				ring.SetHasClass("HdiInstantClear", false);
-				ring.SetHasClass("HdiFadeOut", true);
+				ring.SetHasClass("HdiFadeOut", false);
 			}
 		} catch (e) {}
 	}
@@ -1516,7 +1532,7 @@
 				card.SetHasClass("HdiActive", false);
 			} catch (e) {}
 		}
-		setRingState(ring, false, true);
+		setRingState(-1, ring, false, true);
 		setSoulsBoxState(-1, souls, soulsLabel, false, true);
 	}
 
@@ -1536,8 +1552,8 @@
 				card.SetHasClass("HdiActive", active);
 			} catch (e) {}
 		}
-		setRingState(ring, active, instantClear);
 		setSoulsBoxState(idx, souls, soulsLabel, active, instantClear);
+		setRingState(idx, ring, active, instantClear);
 	}
 
 	function ensureCardOverlay(idx, card) {
