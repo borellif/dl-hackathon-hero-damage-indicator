@@ -42,7 +42,7 @@ EXPECTED_COMPILED_FILES = sorted(
 
 
 class PanoramaModStructureTests(unittest.TestCase):
-    def test_exact_four_source_files_and_no_top_bar_overrides(self) -> None:
+    def test_exact_six_source_files_and_no_top_bar_overrides(self) -> None:
         actual = sorted(
             p.relative_to(PANORAMA_SRC_DIR).as_posix()
             for p in PANORAMA_SRC_DIR.rglob("*")
@@ -52,7 +52,7 @@ class PanoramaModStructureTests(unittest.TestCase):
         for rel_path in actual:
             self.assertNotIn("citadel_hud_top_bar", rel_path.lower())
 
-    def test_exact_four_compiled_outputs_with_valid_source2_headers(self) -> None:
+    def test_exact_six_compiled_outputs_with_valid_source2_headers(self) -> None:
         actual = sorted(
             p.relative_to(PANORAMA_COMPILED_DIR).as_posix()
             for p in PANORAMA_COMPILED_DIR.rglob("*")
@@ -222,6 +222,7 @@ class PanoramaBridgeScriptTests(unittest.TestCase):
         self.assertIn("Hero Damage Indicator Settings", self.js_text)
         self.assertIn("DEFAULT_HOLD_MS = 650", self.js_text)
         self.assertIn("DEFAULT_FADE_MS = 350", self.js_text)
+        self.assertIn('DEFAULT_SHAPE = "wedge"', self.js_text)
         self.assertIn('"&slots="', self.js_text)
         self.assertIn('"&heroes="', self.js_text)
         self.assertIn('"&dead="', self.js_text)

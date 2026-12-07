@@ -51,13 +51,13 @@
 			<Panel class="HdiControlGroup" hittest="false" hittestchildren="true">
 				<Panel class="HdiControlHeader" hittest="false">
 					<Label class="HdiControlName" text="Indicator Style" />
-					<Label id="HdiShapeReadout" class="HdiControlValue" text="Circle" />
+					<Label id="HdiShapeReadout" class="HdiControlValue" text="Spectate Wedge" />
 				</Panel>
 				<Panel class="HdiShapeRow" hittest="false" hittestchildren="true">
-					<Button id="HdiShapeCircleBtn" class="HdiShapeBtn HdiShapeSelected" hittest="true">
+					<Button id="HdiShapeCircleBtn" class="HdiShapeBtn" hittest="true">
 						<Label class="HdiShapeBtnLabel" text="Circle Ring" hittest="false" />
 					</Button>
-					<Button id="HdiShapeWedgeBtn" class="HdiShapeBtn" hittest="true">
+					<Button id="HdiShapeWedgeBtn" class="HdiShapeBtn HdiShapeSelected" hittest="true">
 						<Label class="HdiShapeBtnLabel" text="Spectate Wedge" hittest="false" />
 					</Button>
 				</Panel>

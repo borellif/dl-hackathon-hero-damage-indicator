@@ -17,7 +17,7 @@
 	const DEFAULT_ALPHA_PCT = 100;
 	const DEFAULT_HOLD_MS = 650;
 	const DEFAULT_FADE_MS = 350;
-	const DEFAULT_SHAPE = "circle";
+	const DEFAULT_SHAPE = "wedge";
 	const DEFAULT_HUE = 21.176;
 	const DEFAULT_SAT = 1.0;
 	const DEFAULT_VAL = 1.0;
@@ -692,6 +692,7 @@
 			const borderCol = currentBorderColor();
 			const fillCol = currentFillColor();
 			ring.SetHasClass("HdiShapeWedge", isWedge);
+			ring.SetHasClass("HdiShapeCircle", !isWedge);
 			const inner = ring.FindChildTraverse("HdiPortraitRing");
 			if (isValid(inner)) {
 				inner.style.border = "3px solid " + borderCol;
@@ -953,7 +954,7 @@
 		settings.fadeMs = DEFAULT_FADE_MS;
 		settings.shape = DEFAULT_SHAPE;
 		commitSettings(true);
-		log("Reset highlight settings to defaults (#FF5A00, 100%, 650ms hold, 350ms fade, circle).");
+		log("Reset highlight settings to defaults (#FF5A00, 100%, 650ms hold, 350ms fade, wedge).");
 	}
 
 	function triggerPreviewCycle() {
@@ -1730,6 +1731,7 @@
 			if (spectating) {
 				if (!spectatorActive) {
 					spectatorActive = true;
+					settingsHydrateInFlight = false;
 					log("Spectator/replay mode active; bridge polling enabled.");
 				}
 				if (ensureImagePool()) {

@@ -182,9 +182,9 @@ pub struct Heartbeat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HighlightShape {
     /// Crisp 3px circular border + subtle translucent fill around `#HeroImageArea`.
-    #[default]
     Circle,
-    /// Native Deadlock spectate-style tapered wedge (`coin_background_selected.vsvg`) behind the Hero portrait.
+    /// Bordered translucent spectate-style U-shaped wedge behind `#HeroBadge` (default).
+    #[default]
     Wedge,
 }
 
@@ -223,7 +223,7 @@ pub struct HighlightSettings {
     pub hold_ms: u64,
     /// Panorama fade-out duration in milliseconds (`0..=1500`, default `350`).
     pub fade_ms: u64,
-    /// Visual indicator shape (`Circle` or `Wedge`, default `Circle`).
+    /// Visual indicator shape (`Wedge` or `Circle`, default `Wedge`).
     pub shape: HighlightShape,
 }
 
@@ -234,7 +234,7 @@ impl Default for HighlightSettings {
             alpha: DEFAULT_HIGHLIGHT_ALPHA,
             hold_ms: DEFAULT_HOLD_MS,
             fade_ms: DEFAULT_FADE_MS,
-            shape: HighlightShape::Circle,
+            shape: HighlightShape::default(),
         }
     }
 }
@@ -1932,7 +1932,7 @@ mod tests {
             }
         );
 
-        // reset=1 restores exact production defaults (#FF5A00, 100%, 650ms, 350ms, Circle).
+        // reset=1 restores exact production defaults (#FF5A00, 100%, 650ms, 350ms, Wedge).
         let resp_reset = send_raw_request(
             addr,
             b"GET /settings?reset=1&t=4 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
@@ -1943,7 +1943,7 @@ mod tests {
         assert_eq!(state.settings().alpha, 100);
         assert_eq!(state.settings().hold_ms, 650);
         assert_eq!(state.settings().fade_ms, 350);
-        assert_eq!(state.settings().shape, HighlightShape::Circle);
+        assert_eq!(state.settings().shape, HighlightShape::Wedge);
 
         server.shutdown();
     }
@@ -1955,7 +1955,7 @@ mod tests {
             alpha: 80,
             hold_ms: 950,
             fade_ms: 450,
-            shape: HighlightShape::Wedge,
+            shape: HighlightShape::Circle,
         };
         let toml = custom.to_toml_string();
         let parsed = HighlightSettings::from_toml_str(&toml);
@@ -1966,7 +1966,7 @@ mod tests {
                 alpha: 80,
                 hold_ms: 950,
                 fade_ms: 450,
-                shape: HighlightShape::Wedge,
+                shape: HighlightShape::Circle,
             }
         );
 
@@ -1977,7 +1977,7 @@ mod tests {
         assert_eq!(sanitized.alpha, 100);
         assert_eq!(sanitized.hold_ms, MIN_HOLD_MS);
         assert_eq!(sanitized.fade_ms, MAX_FADE_MS);
-        assert_eq!(sanitized.shape, HighlightShape::Circle);
+        assert_eq!(sanitized.shape, HighlightShape::Wedge);
     }
 
     #[test]
