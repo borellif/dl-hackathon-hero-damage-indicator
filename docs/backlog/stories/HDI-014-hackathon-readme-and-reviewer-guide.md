@@ -3,7 +3,7 @@ id: HDI-014
 title: "Public Hackathon README.md with Layman Caster Trust Section & 2-Minute Reviewer Walkthrough"
 type: story
 epic: EPIC-05
-status: todo
+status: done
 verification_tier: tier-1
 branch: feat/HDI-014-hackathon-readme-and-reviewer-guide
 blocked_by: [HDI-012, HDI-013, HDI-015]
