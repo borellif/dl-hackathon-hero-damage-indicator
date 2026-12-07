@@ -37,6 +37,7 @@
 
 	// Strict Spectator / replay HUD root classes. Active play remains 100% inert.
 	const SPECTATOR_CLASSES = ["spec_mode", "TeamSpectator", "replay_playback"];
+	const STAGING_SETTINGS_CLASSES = ["connectedToHideout", "connectedToHeroTesting"];
 	const NON_SPECTATOR_CLASSES = [
 		"connectedToHideout",
 		"connectedToHeroTesting",
@@ -54,6 +55,7 @@
 	};
 
 	let spectatorActive = false;
+	let settingsAllowedActive = false;
 	let handlerRegistered = false;
 	let heartbeatScheduled = false;
 	let slotSeq = 0;
@@ -360,6 +362,15 @@
 		return anyAncestorHasClass(start, SPECTATOR_CLASSES);
 	}
 
+	function isStagingSettingsAllowed(root) {
+		const ctx = $.GetContextPanel();
+		const start = isValid(ctx) ? ctx : root;
+		if (!isValid(start)) {
+			return false;
+		}
+		return anyAncestorHasClass(start, STAGING_SETTINGS_CLASSES);
+	}
+
 	function isCardDead(card) {
 		if (!isValid(card)) {
 			return false;
@@ -451,7 +462,12 @@
 	}
 
 	function hydrateSettingsFromHelper() {
-		if (settingsHydrated || settingsHydrateInFlight || userModifiedSettings || !spectatorActive) {
+		if (
+			settingsHydrated ||
+			settingsHydrateInFlight ||
+			userModifiedSettings ||
+			!settingsAllowedActive
+		) {
 			return;
 		}
 		if (!ensureImagePool()) {
@@ -504,7 +520,7 @@
 		if (!handlerRegistered) {
 			handlerRegistered = true;
 			$.RegisterForUnhandledEvent("ImageLoaded", function (panel) {
-				if (!spectatorActive) {
+				if (!spectatorActive && !settingsAllowedActive) {
 					return;
 				}
 				let pid = "";
@@ -553,7 +569,7 @@
 					return;
 				}
 
-				if (pid.indexOf("HdiSlotImg_") !== 0) {
+				if (!spectatorActive || pid.indexOf("HdiSlotImg_") !== 0) {
 					return;
 				}
 				const idx = parseInt(pid.slice(11), 10);
@@ -575,7 +591,7 @@
 	}
 
 	function syncSettingsToHelper(isReset) {
-		if (!spectatorActive) {
+		if (!settingsAllowedActive) {
 			return;
 		}
 		if (!ensureImagePool() || !isValid(settingsImg)) {
@@ -929,7 +945,7 @@
 	}
 
 	function setSettingsModalOpen(open) {
-		settingsModalOpen = !!(open && spectatorActive);
+		settingsModalOpen = !!(open && settingsAllowedActive);
 		if (isValid(settingsHostPanel)) {
 			try {
 				settingsHostPanel.visible = settingsModalOpen;
@@ -951,6 +967,10 @@
 			} catch (e) {}
 		}
 		if (settingsModalOpen) {
+			if (!settingsHydrated && !userModifiedSettings) {
+				settingsHydrateInFlight = false;
+				hydrateSettingsFromHelper();
+			}
 			updateSettingsUiVisuals();
 		}
 	}
@@ -1493,9 +1513,13 @@
 		let nextDelay = INERT_CHECK_INTERVAL_SEC;
 		try {
 			const root = getHudRoot();
-			if (isSpectating(root)) {
-				if (!spectatorActive) {
-					spectatorActive = true;
+			const spectating = isSpectating(root);
+			const stagingAllowed = !spectating && isStagingSettingsAllowed(root);
+			const canShowSettings = spectating || stagingAllowed;
+
+			if (canShowSettings) {
+				if (!settingsAllowedActive) {
+					settingsAllowedActive = true;
 					settingsHydrated = false;
 					settingsHydrateInFlight = false;
 					userModifiedSettings = false;
@@ -1505,7 +1529,9 @@
 					hydratedParts.alpha = null;
 					hydratedParts.holdMs = null;
 					hydratedParts.fadeMs = null;
-					log("Spectator/replay mode active; bridge polling enabled.");
+					if (stagingAllowed) {
+						hydrateSettingsFromHelper();
+					}
 				}
 				const probeNow = Date.now();
 				if (!settingsUiInitialized && probeNow - lastSettingsUiProbeMs >= 500) {
@@ -1515,6 +1541,19 @@
 				setEscMenuButtonVisible(true);
 				if (settingsModalOpen && !isEscapeMenuShowing()) {
 					setSettingsModalOpen(false);
+				}
+			} else if (settingsAllowedActive) {
+				settingsAllowedActive = false;
+				setSettingsModalOpen(false);
+				setEscMenuButtonVisible(false);
+			} else {
+				setEscMenuButtonVisible(false);
+			}
+
+			if (spectating) {
+				if (!spectatorActive) {
+					spectatorActive = true;
+					log("Spectator/replay mode active; bridge polling enabled.");
 				}
 				if (ensureImagePool()) {
 					if (!heartbeatScheduled) {
@@ -1554,12 +1593,11 @@
 				nextDelay = POLL_INTERVAL_SEC;
 			} else if (spectatorActive) {
 				spectatorActive = false;
-				setSettingsModalOpen(false);
-				setEscMenuButtonVisible(false);
 				resetAllHighlights();
 				log("Left spectator/replay mode; bridge polling paused.");
-			} else {
-				setEscMenuButtonVisible(false);
+			} else if (stagingAllowed && settingsModalOpen) {
+				// Poll quickly while settings modal is open in Hideout so ESC dismisses it promptly.
+				nextDelay = 0.25;
 			}
 		} catch (e) {}
 
