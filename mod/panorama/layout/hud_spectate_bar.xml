@@ -3,6 +3,7 @@
 		<include src="s2r://panorama/styles/citadel_base_styles.vcss" />
 		<include src="s2r://panorama/styles/hud_common.vcss" />
 		<include src="s2r://panorama/styles/hud_spectate_bar.vcss" />
+		<include src="s2r://panorama/styles/custom/hdi_settings.vcss_c" />
 	</styles>
 	<scripts>
 		<include src="s2r://panorama/scripts/custom/hdi_bridge.vjs_c" />
@@ -57,6 +58,11 @@
 				<Label class="spectatingTitle" text="#hud_spectate_minimap_view" />
 				<Panel class="spectateInfoIcon" />
 			</Panel>
+			<Button id="HdiSettingsToggleBtn" class="spectate_element hdiSettingsToggleBtn" hittest="true">
+				<Panel id="HdiToggleSwatch" class="hdiSettingsSwatchDot" hittest="false" />
+				<Label class="hdiSettingsToggleLabel" text="HDI Settings" hittest="false" />
+			</Button>
 		</Panel>
+		<Panel id="HdiSettingsHost" class="HdiSettingsHost" hittest="false" hittestchildren="true" />
 	</Panel>
 </root>

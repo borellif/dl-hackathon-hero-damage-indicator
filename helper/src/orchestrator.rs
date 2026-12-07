@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::bridge::BridgeState;
+use crate::bridge::{BridgeState, HighlightSettings};
 use crate::config::Config;
 use crate::engine::{HeartbeatSnapshot, HighlightEngine, SLOT_COUNT};
 use crate::heroes::HeroResolver;
@@ -263,6 +263,7 @@ pub struct StepOutcome {
     pub clock_raw: Option<String>,
     pub slots_reported: usize,
     pub latest_roster: Option<[Option<u32>; SLOT_COUNT]>,
+    pub settings_updated: Option<HighlightSettings>,
 }
 
 /// Coordinates [`HeroResolver`], [`HighlightEngine`], and an active [`MatchSource`]
@@ -273,6 +274,7 @@ pub struct SyncSession {
     source: Option<Box<dyn MatchSource>>,
     detach_source_on_stale: bool,
     last_heartbeat_count: u64,
+    last_settings_version: u64,
     last_heartbeat_wall_ms: Option<u64>,
     last_queried_sec: Option<f32>,
     stale_cleared: bool,
@@ -298,10 +300,17 @@ impl SyncSession {
             source,
             detach_source_on_stale,
             last_heartbeat_count: 0,
+            last_settings_version: 0,
             last_heartbeat_wall_ms: None,
             last_queried_sec: None,
             stale_cleared: false,
         }
+    }
+
+    /// Returns the active highlight hold duration currently configured on [`HighlightEngine`].
+    #[must_use]
+    pub const fn engine_hold_ms(&self) -> u64 {
+        self.engine.hold_ms()
     }
 
     /// Replaces any active [`MatchSource`], cleanly shutting down the previous one.
@@ -332,6 +341,15 @@ impl SyncSession {
         let mut clock_raw = None;
         let mut slots_reported = 0usize;
         let mut latest_roster = None;
+        let mut settings_updated = None;
+
+        let settings_ver = bridge_state.settings_version();
+        if settings_ver != self.last_settings_version {
+            self.last_settings_version = settings_ver;
+            let next_settings = bridge_state.settings();
+            self.engine.set_hold_ms(next_settings.hold_ms);
+            settings_updated = Some(next_settings);
+        }
 
         let hb_count = bridge_state.heartbeat_count();
         if hb_count != self.last_heartbeat_count {
@@ -387,6 +405,7 @@ impl SyncSession {
                 clock_raw,
                 slots_reported,
                 latest_roster,
+                settings_updated,
             };
         }
 
@@ -436,6 +455,7 @@ impl SyncSession {
             clock_raw,
             slots_reported,
             latest_roster,
+            settings_updated,
         }
     }
 }
@@ -627,6 +647,13 @@ impl SessionOrchestrator {
         let mut command = None;
         let mut status_changed = false;
         let mut log_lines = Vec::new();
+
+        if let Some(ref updated) = step.settings_updated {
+            log_lines.push(format!(
+                "Updated in-game Spectator settings: color={}, alpha={}%, hold_ms={}, fade_ms={}",
+                updated.color, updated.alpha, updated.hold_ms, updated.fade_ms
+            ));
+        }
 
         if step.heartbeat_went_stale {
             self.connected_logged = false;
@@ -1323,5 +1350,42 @@ mod tests {
             orch.status_snapshot().status,
             HelperStatus::DiscoveringMatch
         );
+    }
+
+    #[test]
+    fn sync_session_propagates_live_settings_hold_ms_and_reset() {
+        let config = Config::default();
+        let bridge_state = BridgeState::new();
+        let mut session =
+            SyncSession::new(&config, HeroResolver::with_builtin_fallback(), None, false);
+        assert_eq!(session.engine_hold_ms(), 650);
+
+        bridge_state.update_settings(HighlightSettings {
+            color: "#00FFAA".to_string(),
+            alpha: 85,
+            hold_ms: 1_400,
+            fade_ms: 600,
+        });
+        let step1 = session.step(&bridge_state, 1_000);
+        assert_eq!(session.engine_hold_ms(), 1_400);
+        assert_eq!(
+            step1.settings_updated,
+            Some(HighlightSettings {
+                color: "#00FFAA".to_string(),
+                alpha: 85,
+                hold_ms: 1_400,
+                fade_ms: 600,
+            })
+        );
+
+        // Next tick with no settings change reports settings_updated = None.
+        let step2 = session.step(&bridge_state, 1_100);
+        assert_eq!(step2.settings_updated, None);
+
+        // Reset to defaults restores hold_ms = 650.
+        bridge_state.update_settings(HighlightSettings::default());
+        let step3 = session.step(&bridge_state, 1_200);
+        assert_eq!(session.engine_hold_ms(), 650);
+        assert_eq!(step3.settings_updated, Some(HighlightSettings::default()));
     }
 }
