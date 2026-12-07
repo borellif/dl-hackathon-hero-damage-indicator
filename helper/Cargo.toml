@@ -1,6 +1,6 @@
 [package]
 name = "hdi-helper"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 publish = false
 description = "Spectator-only Hero Damage Indicator helper for Deadlock"
