@@ -12,7 +12,7 @@ use crate::bridge::{BridgeState, HighlightSettings};
 use crate::config::Config;
 use crate::engine::{HeartbeatSnapshot, HighlightEngine, SLOT_COUNT};
 use crate::heroes::HeroResolver;
-use crate::source::{MatchSource, SourceKind};
+use crate::source::MatchSource;
 
 /// Clear active highlights (and in `auto` mode detach the active match source) if no
 /// Panorama `/heartbeat` arrives for this duration.
@@ -81,7 +81,7 @@ pub enum StatusTone {
 /// Canonical status state displayed by both the Windows status window and headless CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HelperStatus {
-    /// Local bridge is listening and waiting for a Deadlock **Spectator** `/heartbeat`.
+    /// Local bridge is listening and waiting for a Deadlock spectator `/heartbeat`.
     WaitingForDeadlock,
     /// Heartbeat received; locating a matching live SourceTV stream or local replay.
     DiscoveringMatch,
@@ -313,7 +313,7 @@ impl SyncSession {
         self.engine.hold_ms()
     }
 
-    /// Returns the active minimum **Hero Damage** threshold currently configured on [`HighlightEngine`].
+    /// Returns the active minimum hero damage threshold currently configured on [`HighlightEngine`].
     #[must_use]
     pub const fn engine_min_damage(&self) -> f32 {
         self.engine.min_damage()
@@ -419,8 +419,6 @@ impl SyncSession {
         if let Some(source) = self.source.as_deref()
             && let Some(curr_sec) = self.engine.effective_game_time_sec(wall_time_ms)
         {
-            let is_live = source.metadata().kind == SourceKind::LiveSourceTv;
-
             let window = match self.last_queried_sec {
                 None => Some((curr_sec - INITIAL_WINDOW_EPSILON_SEC, curr_sec)),
                 Some(prev_sec) if curr_sec > prev_sec => Some((prev_sec, curr_sec)),
@@ -430,23 +428,11 @@ impl SyncSession {
             if let Some((start_sec, end_sec)) = window {
                 let events = source.events_in_window(start_sec, end_sec);
                 self.engine.ingest_events(&events);
-                if is_live {
-                    // For live SourceTV, only advance last_queried_sec to the newest event
-                    // actually drained so 3s CDN fragments arriving slightly behind curr_sec
-                    // are never skipped.
-                    if let Some(max_event_sec) =
-                        events.iter().map(|e| e.game_time_sec).reduce(f32::max)
-                    {
-                        self.last_queried_sec = Some(
-                            self.last_queried_sec
-                                .map_or(max_event_sec, |prev| prev.max(max_event_sec)),
-                        );
-                    } else if self.last_queried_sec.is_none() {
-                        self.last_queried_sec = Some(start_sec);
-                    }
-                } else {
-                    self.last_queried_sec = Some(end_sec);
-                }
+                self.last_queried_sec = Some(source.advance_cursor(
+                    (start_sec, end_sec),
+                    self.last_queried_sec,
+                    &events,
+                ));
             }
         }
 
@@ -877,7 +863,7 @@ mod tests {
     use crate::bridge::Heartbeat;
     use crate::damage::{DamageStats, TEAM_AMBER, TEAM_SAPPHIRE};
     use crate::engine::HeroDamageEvent;
-    use crate::source::{ReplayFileAdapter, SourceMetadata, SourceStatus};
+    use crate::source::{ReplayFileAdapter, SourceKind, SourceMetadata, SourceStatus};
 
     struct SpySource {
         kind: SourceKind,

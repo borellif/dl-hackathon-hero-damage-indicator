@@ -148,9 +148,46 @@ mod win32 {
     const COLOR_TONE_ACTIVE: COLORREF = rgb(52, 211, 153);
     const COLOR_TONE_ERROR: COLORREF = rgb(244, 63, 94);
 
+    struct UiFonts {
+        title: HFONT,
+        badge: HFONT,
+        headline: HFONT,
+        body: HFONT,
+        footer: HFONT,
+    }
+
+    impl UiFonts {
+        fn new() -> Self {
+            Self {
+                title: create_ui_font(-15, FW_SEMIBOLD),
+                badge: create_ui_font(-12, FW_SEMIBOLD),
+                headline: create_ui_font(-18, FW_BOLD),
+                body: create_ui_font(-14, FW_NORMAL),
+                footer: create_ui_font(-12, FW_NORMAL),
+            }
+        }
+    }
+
+    impl Drop for UiFonts {
+        fn drop(&mut self) {
+            for font in [
+                self.title,
+                self.badge,
+                self.headline,
+                self.body,
+                self.footer,
+            ] {
+                if font != 0 {
+                    unsafe { DeleteObject(font) };
+                }
+            }
+        }
+    }
+
     struct WindowContext {
         sink: Arc<StatusSink>,
         stop_flag: Arc<AtomicBool>,
+        fonts: UiFonts,
     }
 
     fn to_wide(s: &str) -> Vec<u16> {
@@ -224,12 +261,7 @@ mod win32 {
         unsafe { SetBkMode(hdc, TRANSPARENT as i32) };
 
         let snap = ctx.sink.snapshot();
-
-        let title_font = create_ui_font(-15, FW_SEMIBOLD);
-        let badge_font = create_ui_font(-12, FW_SEMIBOLD);
-        let headline_font = create_ui_font(-18, FW_BOLD);
-        let body_font = create_ui_font(-14, FW_NORMAL);
-        let footer_font = create_ui_font(-12, FW_NORMAL);
+        let fonts = &ctx.fonts;
 
         let pad_x = 20;
         let right = client.right - pad_x;
@@ -242,7 +274,7 @@ mod win32 {
         unsafe {
             draw_text_line(
                 hdc,
-                title_font,
+                fonts.title,
                 COLOR_TEXT_SECONDARY,
                 &header_title,
                 RECT {
@@ -267,7 +299,7 @@ mod win32 {
         unsafe {
             draw_text_line(
                 hdc,
-                badge_font,
+                fonts.badge,
                 COLOR_BADGE_TEXT,
                 &snap.mode_label,
                 RECT {
@@ -304,7 +336,7 @@ mod win32 {
         unsafe {
             draw_text_line(
                 hdc,
-                headline_font,
+                fonts.headline,
                 COLOR_TEXT_PRIMARY,
                 &headline,
                 RECT {
@@ -322,7 +354,7 @@ mod win32 {
             unsafe {
                 draw_text_line(
                     hdc,
-                    body_font,
+                    fonts.body,
                     COLOR_TEXT_SECONDARY,
                     &detail,
                     RECT {
@@ -356,7 +388,7 @@ mod win32 {
         unsafe {
             draw_text_line(
                 hdc,
-                body_font,
+                fonts.body,
                 bridge_color,
                 &bridge_line,
                 RECT {
@@ -369,7 +401,7 @@ mod win32 {
             );
             draw_text_line(
                 hdc,
-                footer_font,
+                fonts.footer,
                 COLOR_TEXT_MUTED,
                 "Spectator-only • Close this window to stop",
                 RECT {
@@ -380,14 +412,6 @@ mod win32 {
                 },
                 DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
-        }
-
-        unsafe {
-            DeleteObject(title_font);
-            DeleteObject(badge_font);
-            DeleteObject(headline_font);
-            DeleteObject(body_font);
-            DeleteObject(footer_font);
             EndPaint(hwnd, &ps);
         }
     }
@@ -511,6 +535,7 @@ mod win32 {
         let ctx = Box::new(WindowContext {
             sink: Arc::clone(&sink),
             stop_flag: Arc::clone(&stop_flag),
+            fonts: UiFonts::new(),
         });
         let ctx_ptr = Box::into_raw(ctx);
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize) };

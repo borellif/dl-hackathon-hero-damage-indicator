@@ -1,18 +1,17 @@
 //! Live SourceTV auto-discovery and rolling ring-buffer adapter.
 //!
-//! [`LiveSourceTvAdapter`] implements the [`MatchSource`] seam for live Deadlock
-//! **Spectator** broadcasts:
+//! [`LiveSourceTvAdapter`] implements [`MatchSource`] for live Deadlock
+//! spectator broadcasts:
 //!
 //! - **Auto-discovery (zero `-condebug`)**: issues read-only HTTP `GET` requests
 //!   to `api.deadlock-api.com/v1/matches/active` and `/v1/matches/live/urls` to
-//!   match the 12-Hero `/heartbeat` roster against active matches, with optional
+//!   match the 12-hero `/heartbeat` roster against active matches, with optional
 //!   `console.log` `[HLTV Broadcast]` fallback.
 //! - **Explicit override**: connects directly to a user-supplied `--broadcast`
 //!   SourceTV URL without issuing discovery requests.
 //! - **Rolling ~30s `game_time_sec` ring buffer**: streams Valve's 3-second
-//!   SourceTV CDN fragments via `haste` (`BroadcastHttp` + `AsyncParser`) and
-//!   [`DamageDecoder`], buffering recent **Hero Damage** events so the
-//!   **Highlight Engine** can drain them smoothly against `/heartbeat?clock=...`.
+//!   SourceTV CDN fragments via `haste` (`BroadcastHttp` + `Parser`) and
+//!   [`DamageDecoder`], buffering recent hero damage events for the highlight engine.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -34,7 +33,7 @@ use valveprotos::common::EDemoCommands;
 use crate::damage::{DamageDecoder, DamageDecoderError, TEAM_AMBER, TEAM_SAPPHIRE};
 use crate::engine::{HeroDamageEvent, SLOT_COUNT};
 use crate::source::replay::rosters_match;
-use crate::source::{MatchSource, SourceKind, SourceMetadata, SourceStatus, from_decoded_event};
+use crate::source::{MatchSource, SourceKind, SourceMetadata, SourceStatus};
 
 /// Default public read-only Deadlock API base URL for live match discovery.
 pub const DEFAULT_DEADLOCK_API_BASE_URL: &str = "https://api.deadlock-api.com";
@@ -139,7 +138,7 @@ pub struct LiveSourceConfig {
     pub match_id: Option<u64>,
     /// Optional initial `(hero_id, team)` roster known from discovery.
     pub initial_roster: Vec<(u32, u8)>,
-    /// Minimum qualifying **Hero Damage** threshold in HP + shield points.
+    /// Minimum qualifying hero damage threshold in HP + shield points.
     pub min_damage: f32,
     /// Rolling ring buffer retention window in match-clock seconds.
     pub retention_sec: f32,
@@ -206,10 +205,10 @@ impl fmt::Display for LiveSourceError {
 
 impl std::error::Error for LiveSourceError {}
 
-/// Bounded rolling ring buffer of decoded **Hero Damage** events keyed by `game_time_sec`.
+/// Bounded rolling ring buffer of decoded hero damage events keyed by `game_time_sec`.
 ///
 /// Retains events within `[latest_game_time_sec - retention_sec, latest_game_time_sec]`
-/// so the **Highlight Engine** can drain smooth time windows across 3-second SourceTV
+/// so the highlight engine can drain smooth time windows across 3-second SourceTV
 /// CDN fragments while keeping memory flat over long matches.
 #[derive(Debug, Clone)]
 pub struct RollingEventBuffer {
@@ -247,7 +246,7 @@ impl RollingEventBuffer {
         }
     }
 
-    /// Inserts a single decoded **Hero Damage** event in ascending `game_time_sec` order,
+    /// Inserts a single decoded hero damage event in ascending `game_time_sec` order,
     /// suppressing exact duplicates already present in the retention window and evicting
     /// entries older than `latest_game_time_sec - retention_sec`.
     ///
@@ -780,9 +779,7 @@ impl StreamingDamageVisitor {
         }
         if let Ok(mut guard) = self.shared.lock() {
             if !drained.is_empty() {
-                let inserted = guard
-                    .buffer
-                    .push_batch(drained.into_iter().map(from_decoded_event));
+                let inserted = guard.buffer.push_batch(drained);
                 guard.total_events = guard.total_events.saturating_add(inserted);
             }
             if !decoder_roster.is_empty() {
@@ -874,7 +871,7 @@ impl fmt::Debug for LiveSourceTvAdapter {
 
 impl LiveSourceTvAdapter {
     /// Connects to a live SourceTV broadcast URL in a dedicated background worker thread
-    /// and begins streaming decoded **Hero Damage** events into a bounded rolling ring buffer.
+    /// and begins streaming decoded hero damage events into a bounded rolling ring buffer.
     pub fn connect(config: LiveSourceConfig) -> Result<Self, LiveSourceError> {
         let broadcast_url = normalize_broadcast_url(&config.broadcast_url)
             .ok_or_else(|| LiveSourceError::InvalidBroadcastUrl(config.broadcast_url.clone()))?;
@@ -934,6 +931,21 @@ impl MatchSource for LiveSourceTvAdapter {
             return Vec::new();
         };
         guard.buffer.events_in_window(start_time_sec, end_time_sec)
+    }
+
+    fn advance_cursor(
+        &self,
+        window: (f32, f32),
+        prev_cursor: Option<f32>,
+        events: &[HeroDamageEvent],
+    ) -> f32 {
+        // Only advance to the newest drained event so 3s CDN fragments arriving
+        // slightly behind the spectator clock are never skipped.
+        if let Some(max_event_sec) = events.iter().map(|e| e.game_time_sec).reduce(f32::max) {
+            prev_cursor.map_or(max_event_sec, |prev| prev.max(max_event_sec))
+        } else {
+            prev_cursor.unwrap_or(window.0)
+        }
     }
 
     fn status(&self) -> SourceStatus {

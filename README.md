@@ -1,8 +1,8 @@
 # Deadlock Hero Damage Indicator
 
-A VAC-safe, **Spectator**-only **In-Game Mod** for Valve's *Deadlock* that applies a vivid **Portrait Highlight** to top-bar Hero portraits whenever a Hero takes **Hero Damage** — helping **Spectators** and **Casters** spot fights across the map immediately.
+A VAC-safe, spectator-only mod for Valve's *Deadlock* that highlights top-bar hero portraits whenever a hero takes damage from an opposing hero, making it easier for spectators and casters to spot fights across the map.
 
-[![License: Proprietary — All Rights Reserved](https://img.shields.io/badge/License-All%20Rights%20Reserved-334155.svg)](./LICENSE)
+[![License: Proprietary - All Rights Reserved](https://img.shields.io/badge/License-All%20Rights%20Reserved-334155.svg)](./LICENSE)
 
 ![Hero Damage Indicator in a 6v6 Deadlock teamfight](docs/screenshots/hero-teamfight.gif)
 
@@ -10,35 +10,35 @@ A VAC-safe, **Spectator**-only **In-Game Mod** for Valve's *Deadlock* that appli
 
 ## Why It Exists & Visual Showcase
 
-In chaotic 6v6 *Deadlock* teamfights, health bars in the top HUD constantly tick down from lane troopers, jungle creeps, and objectives. **Spectators** and **Casters** often miss who is actually trading **Hero Damage** across lanes until a Hero is already dead.
+In 6v6 *Deadlock* matches, top-bar health bars constantly tick down from lane troopers, jungle creeps, and objectives. Spectators and casters can easily miss who is actually trading hero damage across lanes until someone is already dead.
 
-**Deadlock Hero Damage Indicator** solves this cleanly inside the game's own **Spectator** HUD:
+Deadlock Hero Damage Indicator highlights only real hero-vs-hero damage inside the spectator HUD:
 
-- **Triggers only on real Hero Damage** (`>= 1` HP or shield damage by default, configurable from `1–100 HP` in 5 HP steps, from an opposing Hero, Hero-owned summon/turret, or deferred Hero damage). Troopers, jungle creeps, objectives, teammates, and self-damage never trigger a **Portrait Highlight**.
-- **Layered cleanly behind the portrait**: The default bordered translucent **Spectate Wedge** (or optional **Circle Ring**) sits above the stock coin background and behind `#HeroBadge` and `#Health`, keeping Hero faces, Kill Streak particles, low-health indicators, and Soul counts readable.
-- **Customizable in-game (`ESC` menu)**: Open **Hero Damage Indicator Settings** directly from Deadlock's Escape Menu — in live spectate, replay playback, Hideout, or Hero Testing — to switch between **Spectate Wedge** (default) and **Circle Ring**, pick any color via the HSV Color Wheel or `#RRGGBB` hex input, tune Brightness, Opacity, Hold Time, Fade-Out Time, and Minimum Hero Damage (`1–100 HP`), and save your preferences across sessions in a local `hdi_settings.toml`.
+- **Hero damage only**: Triggers on damage (`>= 1` HP or shield by default, configurable from `1-100 HP` in 5 HP steps) dealt by an opposing hero, hero-owned summon/turret, or deferred hero damage. Troopers, jungle creeps, objectives, teammates, and self-damage are ignored.
+- **Layered behind the portrait**: The default bordered translucent Spectate Wedge (or optional Circle Ring) sits above the stock coin background and behind `#HeroBadge` and `#Health`, keeping hero faces, kill streak particles, low-health indicators, and soul counts readable.
+- **In-game settings (`ESC` menu)**: Open **Hero Damage Indicator Settings** from Deadlock's Escape menu (in live spectate, replay playback, Hideout, or Hero Testing) to switch between Spectate Wedge and Circle Ring, pick any color via the HSV color wheel or `#RRGGBB` hex input, adjust brightness, opacity, hold time, fade-out time, and minimum hero damage (`1-100 HP`), and save your settings to a local `hdi_settings.toml`.
 
 ### Visual Gallery
 
 | Before vs. After (Top Bar) |
 | :---: |
 | ![Stock Deadlock spectator top bar compared with modded Hero Damage Portrait Highlights](docs/screenshots/before-after-top-bar.png) |
-| *Stock Deadlock top bar vs. modded **Spectator** top bar during active **Hero Damage**.* |
+| *Stock Deadlock top bar vs. modded spectator top bar during active hero damage.* |
 
 | Optional Style: Circle Ring (Teamfight Clip) |
 | :---: |
 | ![Optional Circle Ring style during a 6v6 Deadlock teamfight](docs/screenshots/hero-teamfight-circle.gif) |
-| *Switch between the default **Spectate Wedge** and the optional **Circle Ring** style live from **ESC → Hero Damage Indicator Settings**.* |
+| *Switch between the default Spectate Wedge and the optional Circle Ring style from ESC → Hero Damage Indicator Settings.* |
 
-| HUD Layering Close-Up (Wedge & Circle) | Zero-Terminal Helper Window |
+| HUD Layering Close-Up (Wedge & Circle) | Helper Status Window |
 | :---: | :---: |
 | ![Close-up of Spectate Wedge and Circle Ring layering with Kill Streak and Critical HP visuals](docs/screenshots/layering-killstreak-lowhp.png) | ![hdi-helper Windows status window](docs/screenshots/helper-status-window.png) |
-| *Both **Spectate Wedge** and **Circle Ring** sit cleanly behind Hero faces, Kill Streak flames, Critical HP badges, and Soul counts.* | *Double-click `hdi-helper-windows-x64.exe` — no command prompt or manual configuration needed.* |
+| *Both Spectate Wedge and Circle Ring sit behind hero faces, kill streak flames, critical HP badges, and soul counts.* | *Double-click `hdi-helper-windows-x64.exe` with no terminal or manual setup required.* |
 
 | Escape Menu Entry (`ESC`) | In-Game Settings Modal |
 | :---: | :---: |
 | ![Hero Damage Indicator Settings entry in Deadlock's Escape Menu](docs/screenshots/escape-menu-entry.png) | ![Hero Damage Indicator Settings modal with Color Wheel, Hex input, style toggle, and timers](docs/screenshots/settings-modal.png) |
-| *Press `ESC` in Hideout, Hero Testing, replay, or live spectate to open settings without leaving Deadlock.* | *Live preview, HSV Color Wheel + `#RRGGBB` hex entry, **Spectate Wedge** / **Circle Ring** toggle, opacity, and hold/fade timers.* |
+| *Press `ESC` in Hideout, Hero Testing, replay, or live spectate to open settings without leaving Deadlock.* | *Live preview, HSV color wheel + `#RRGGBB` hex entry, Spectate Wedge / Circle Ring toggle, opacity, and hold/fade timers.* |
 
 ---
 
@@ -46,46 +46,46 @@ In chaotic 6v6 *Deadlock* teamfights, health bars in the top HUD constantly tick
 
 No terminal commands, no `gameinfo.gi` edits, and no OBS setup required. Download both files from the latest [GitHub Release](https://github.com/borellif/dl-hackathon-hero-damage-indicator/releases):
 
-### Step 1 — Install the In-Game Mod (`hero_damage_indicator.vpk`)
+### Step 1: Install the Mod (`hero_damage_indicator.vpk`)
 
 1. Download `hero_damage_indicator.vpk` from the latest Release.
 2. Open **Deadlock Mod Manager** → **Mods Library** → **Add Local Mod**.
-3. Select `hero_damage_indicator.vpk` and toggle it **Enabled**.
+3. Select `hero_damage_indicator.vpk` and enable it.
 
-### Step 2 — Run the Helper (`hdi-helper-windows-x64.exe`)
+### Step 2: Run the Helper (`hdi-helper-windows-x64.exe`)
 
 1. Download `hdi-helper-windows-x64.exe` from the same Release and double-click it.
 2. A compact status window opens showing `Waiting for Deadlock...`.
 3. Launch Deadlock and spectate any match:
-   - **Live Spectate (`auto` mode)**: Open any live match from Deadlock's **Watch** tab — the helper automatically detects the match roster and syncs with your **Spectator** clock.
-   - **Replay Playback (100% Offline)**: Open any saved `.dem` replay in Deadlock (or drag-and-drop a `.dem` file onto `hdi-helper-windows-x64.exe`).
-4. *(Optional)* Press **`ESC`** in Hideout, Hero Testing, replay, or live spectate and click **Hero Damage Indicator Settings** (right below *Player Feedback*) to customize shape (**Spectate Wedge** / **Circle Ring**), color, opacity, hold/fade timing, and minimum **Hero Damage** threshold (`1–100 HP`).
+   - **Live Spectate (`auto` mode)**: Open any live match from Deadlock's **Watch** tab. The helper detects the match roster and syncs with your spectator clock automatically.
+   - **Replay Playback (Offline)**: Open any saved `.dem` replay in Deadlock, or drag-and-drop a `.dem` file onto `hdi-helper-windows-x64.exe`.
+4. *(Optional)* Press `ESC` in Hideout, Hero Testing, replay, or live spectate and click **Hero Damage Indicator Settings** (below *Player Feedback*) to customize shape, color, opacity, hold/fade timing, and minimum damage (`1-100 HP`).
 5. Close the helper window when you are done.
 
 ---
 
 ## Why Does It Need a Companion `.exe`? (Safety, Privacy & Local Server)
 
-> **Plain-English Summary:** Deadlock's in-game HUD engine (Panorama) does **not** expose raw combat-log damage events (who damaged whom) to UI scripts. To know whether a Hero lost HP to an enemy Hero instead of a lane trooper — **without** ever reading game memory or injecting a DLL — `hdi-helper-windows-x64.exe` decodes Valve's official **Spectator** replay/broadcast stream and sends a tiny yes/no signal for each of the 12 top-bar portraits to your game on your own PC (`127.0.0.1:18791`).
+Deadlock's HUD engine (Panorama) does not expose raw combat-log damage events (who damaged whom) to UI scripts. Rather than reading game memory or injecting a DLL, `hdi-helper-windows-x64.exe` decodes Valve's spectator replay/broadcast stream and sends a simple yes/no signal for each of the 12 top-bar portraits over `127.0.0.1:18791`.
 
 ### What Talks to What?
 
 | Component / Mode | Address / Destination | Direction | What Is Sent or Received |
 | --- | --- | --- | --- |
-| **Local Bridge** (Helper ↔ Game HUD) | `127.0.0.1:18791` (this PC only) | Local loopback only | Game clock, 12 Hero names, dead bitmask, active **Portrait Highlight** slots, and local visual settings. **Zero** LAN or internet exposure; no inbound Windows Firewall prompt. |
-| **Replay Mode** (`.dem` files) | *None* | **100% Offline** | Reads only your local `.dem` replay file from disk. Makes **zero** outbound internet requests. |
-| **Live Spectate Mode** (Watch tab) | `api.deadlock-api.com` & Valve's `steamcontent.com` | Read-only HTTPS `GET` | Looks up the public SourceTV broadcast URL for the live match you are spectating and downloads the exact same public spectate stream Deadlock itself fetches. **Zero** uploads, telemetry, or analytics. |
-| **Settings Persistence** | Local `hdi_settings.toml` next to the `.exe` | Local disk only | Stores your chosen color, opacity, shape, hold/fade timers, and minimum **Hero Damage** threshold on your own PC. |
+| **Local Bridge** (Helper ↔ Game HUD) | `127.0.0.1:18791` (this PC only) | Local loopback only | Game clock, 12 hero names, dead bitmask, active highlight slots, and local visual settings. No LAN or internet exposure, and no inbound Windows Firewall prompt. |
+| **Replay Mode** (`.dem` files) | *None* | Offline | Reads only your local `.dem` replay file from disk. Makes zero outbound network requests. |
+| **Live Spectate Mode** (Watch tab) | `api.deadlock-api.com` & Valve's `steamcontent.com` | Read-only HTTPS `GET` | Looks up the public SourceTV broadcast URL for the live match you are spectating and fetches the same public spectate stream Deadlock uses. No uploads, telemetry, or analytics. |
+| **Settings Persistence** | Local `hdi_settings.toml` next to the `.exe` | Local disk only | Stores your chosen color, opacity, shape, hold/fade timers, and minimum hero damage threshold on your PC. |
 
 ### VAC-Safe & Spectator-Only Guarantees
 
-- **Zero memory reading, zero DLL injection, zero active-gameplay hooks**: The helper never opens a handle to `deadlock.exe` or touches game memory.
-- **Strictly Spectator-only**: The **In-Game Mod** mounts only inside `hud_spectate_bar.xml` and guards all bridge polling behind Deadlock's **Spectator** / replay root classes (`spec_mode`, `TeamSpectator`, `replay_playback`). In live gameplay matches it remains 100% inert (settings can also be previewed/configured in Hideout and Hero Testing).
+- **No memory reading, DLL injection, or active-gameplay hooks**: The helper never opens a handle to `deadlock.exe` or touches game memory.
+- **Spectator-only**: The mod mounts only inside `hud_spectate_bar.xml` and gates all bridge polling behind Deadlock's spectator/replay root classes (`spec_mode`, `TeamSpectator`, `replay_playback`). In live gameplay matches it stays inert (settings can also be previewed and configured in Hideout and Hero Testing).
 
 ### Verifiable Builds & Windows SmartScreen
 
-- **Automated GitHub Actions Provenance**: Every release binary (`hdi-helper-windows-x64.exe` and `hero_damage_indicator.vpk`) is built automatically on GitHub's hosted `windows-latest` runner by [`.github/workflows/release.yml`](.github/workflows/release.yml) alongside a published `SHA256SUMS.txt`.
-- **Why Windows SmartScreen Appears**: Because this is an unsigned indie hackathon `.exe` (no paid EV code-signing certificate), Windows Defender SmartScreen will show a one-time *"Windows protected your PC"* prompt the first time you run it. Click **More info → Run anyway** after verifying the checksum below.
+- **GitHub Actions Builds**: Every release (`hdi-helper-windows-x64.exe` and `hero_damage_indicator.vpk`) is built on GitHub's hosted `windows-latest` runner by [`.github/workflows/release.yml`](.github/workflows/release.yml) alongside a published `SHA256SUMS.txt`.
+- **Windows SmartScreen**: Because this is an unsigned `.exe` without a paid EV code-signing certificate, Windows Defender SmartScreen will show a one-time *"Windows protected your PC"* prompt on first launch. Click **More info → Run anyway** after verifying the checksum below.
 - **Verify `SHA256SUMS.txt` Locally**:
 
   ```powershell
@@ -103,11 +103,11 @@ No terminal commands, no `gameinfo.gi` edits, and no OBS setup required. Downloa
 
 ## 2-Minute Hackathon Reviewer Walkthrough
 
-### Option A — Without Deadlock Installed (~2 min)
+### Option A: Without Deadlock Installed (~2 min)
 
-1. **Inspect the Showcase Visuals**: Watch [hero-teamfight.gif](docs/screenshots/hero-teamfight.gif) at the top of this page and review the before/after, HUD layering, and helper window captures in [`docs/screenshots/`](docs/screenshots/).
-2. **Review Architecture & Decisions**: Skim the 6-module diagram below, [ADR 0001 — Spectator-Only In-Game Mod](docs/adr/0001-spectator-only-in-game-mod.md), and [docs/TEST_PLAN.md](docs/TEST_PLAN.md).
-3. **Run the Full Automated Test Suite**:
+1. **Inspect the Showcase Visuals**: Watch [hero-teamfight.gif](docs/screenshots/hero-teamfight.gif) above and browse the captures in [`docs/screenshots/`](docs/screenshots/).
+2. **Review Architecture & Decisions**: Skim the diagram below, [ADR 0001: Spectator-Only In-Game Mod](docs/adr/0001-spectator-only-in-game-mod.md), and [docs/TEST_PLAN.md](docs/TEST_PLAN.md).
+3. **Run the Automated Test Suite**:
 
    ```bash
    cd helper && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
@@ -117,23 +117,23 @@ No terminal commands, no `gameinfo.gi` edits, and no OBS setup required. Downloa
    python3 -W error -m unittest discover -s tools/tests -v
    ```
 
-   *(All 90 Rust unit tests and 50+ Python tooling/mod/release/media/README tests run completely offline without Deadlock installed.)*
+   *(All Rust and Python tests run offline without Deadlock installed.)*
 
-### Option B — With Deadlock Installed (~2 min)
+### Option B: With Deadlock Installed (~2 min)
 
 1. Import `hero_damage_indicator.vpk` (from [GitHub Releases](https://github.com/borellif/dl-hackathon-hero-damage-indicator/releases) or built locally via `tools/build_vpk.py`) in **Deadlock Mod Manager → Mods Library → Add Local Mod** and enable it.
 2. Launch `hdi-helper-windows-x64.exe` (or run `cargo run --manifest-path helper/Cargo.toml`).
 3. Open any saved replay or Watch-tab live match in Deadlock and verify:
-   - **Portrait Highlights** appear on opposing **Hero Damage** (and refresh cleanly during sustained fights).
-   - Lane troopers, jungle creeps, and objectives produce **zero** highlights.
-   - Press **`ESC` → Hero Damage Indicator Settings** to toggle **Spectate Wedge** / **Circle Ring**, pick a color, and test live hold & fade.
-   - Enter an active play match or tutorial and confirm the mod stays 100% inert.
+   - Portrait highlights appear on opposing hero damage and refresh during sustained fights.
+   - Lane troopers, jungle creeps, and objectives do not trigger highlights.
+   - Press `ESC` → **Hero Damage Indicator Settings** to toggle Spectate Wedge / Circle Ring, pick a color, and test hold and fade timing.
+   - Enter an active play match or tutorial and confirm the mod stays inert.
 
 ---
 
 ## Architecture & Developer Setup
 
-The project is split into 6 focused modules across a Rust companion helper (`helper/`) and a lightweight Source 2 Panorama **In-Game Mod** (`mod/panorama/`):
+The codebase is split between a Rust companion helper (`helper/`) and a Source 2 Panorama mod (`mod/panorama/`):
 
 ```mermaid
 flowchart LR
@@ -144,16 +144,16 @@ flowchart LR
     BS <-->|"GET /heartbeat, /slot/0..11, /settings"| PT["Panorama Top-Bar Renderer\n(hud_spectate_bar + ESC Settings)"]
 ```
 
-### Canonical Project Documentation
+### Project Documentation
 
-- [GLOSSARY.md](GLOSSARY.md) — Ubiquitous domain terminology
-- [docs/adr/0001-spectator-only-in-game-mod.md](docs/adr/0001-spectator-only-in-game-mod.md) — Core architectural decision & VAC-safety guardrails
-- [docs/adr/0002-tech-stack-and-rust-helper.md](docs/adr/0002-tech-stack-and-rust-helper.md) — Tech stack & Rust companion helper rationale
-- [docs/TEST_PLAN.md](docs/TEST_PLAN.md) — Automated & live-client verification tiers
-- [docs/SHOWCASE_PLAN.md](docs/SHOWCASE_PLAN.md) — Showcase & release bundle specification
-- [docs/backlog/README.md](docs/backlog/README.md) — Full epic & story backlog (`EPIC-01` through `EPIC-05`)
+- [GLOSSARY.md](GLOSSARY.md): Domain terminology
+- [docs/adr/0001-spectator-only-in-game-mod.md](docs/adr/0001-spectator-only-in-game-mod.md): Spectator-only architecture and VAC-safety guardrails
+- [docs/adr/0002-tech-stack-and-rust-helper.md](docs/adr/0002-tech-stack-and-rust-helper.md): Tech stack and Rust helper rationale
+- [docs/TEST_PLAN.md](docs/TEST_PLAN.md): Automated and live-client verification tiers
+- [docs/SHOWCASE_PLAN.md](docs/SHOWCASE_PLAN.md): Showcase and release bundle specification
+- [docs/backlog/README.md](docs/backlog/README.md): Project epics and stories
 
-### Developer Loop Commands
+### Developer Commands
 
 ```bash
 # 1. Rust formatting, lints, and unit tests (WSL / Linux / Windows)
@@ -173,15 +173,15 @@ python3 tools/mock_bridge.py --rotate
 
 ## Scope, Limitations & Post-MVP Roadmap
 
-### MVP Boundaries
+### Current Scope
 
-- **Spectator-only**: Designed strictly for live **Spectators**, **Casters**, and replay playback. Active gameplay is intentionally unsupported.
-- **Unified Hero Damage trigger**: Any opposing **Hero Damage** (`>= 1` HP or shield) activates the **Portrait Highlight**; non-Hero sources (troopers, creeps, objectives, self, teammates) are excluded.
+- **Spectator-only**: Built for live spectators, casters, and replay playback. Active gameplay is intentionally unsupported.
+- **Unified hero damage trigger**: Any opposing hero damage (`>= 1` HP or shield) activates the portrait highlight; non-hero sources (troopers, creeps, objectives, self, teammates) are excluded.
 
-### Post-MVP Roadmap
+### Roadmap
 
-- **Damage Source Color-Coding**: Distinct **Portrait Highlight** styling for **Primary Fire Damage** vs. **Ability Damage** vs. melee damage.
-- **Storefront Publishing**: Official listing on GameBanana and the Deadlock Mod Manager catalog once out of hackathon private review.
+- **Damage source color-coding**: Distinct highlight styling for primary fire vs. ability vs. melee damage.
+- **Storefront publishing**: Listing on GameBanana and the Deadlock Mod Manager catalog.
 
 ### License & Attribution
 

@@ -48,6 +48,7 @@
 		"connectedToTutorial",
 	];
 
+	// --- Constants & State ---
 	const settings = {
 		hue: DEFAULT_HUE,
 		sat: DEFAULT_SAT,
@@ -59,6 +60,18 @@
 		shape: DEFAULT_SHAPE,
 		minDamage: DEFAULT_MIN_DAMAGE,
 	};
+
+	function applyDefaultSettings() {
+		settings.hue = DEFAULT_HUE;
+		settings.sat = DEFAULT_SAT;
+		settings.val = DEFAULT_VAL;
+		settings.color = DEFAULT_HIGHLIGHT_COLOR;
+		settings.alphaPct = DEFAULT_ALPHA_PCT;
+		settings.holdMs = DEFAULT_HOLD_MS;
+		settings.fadeMs = DEFAULT_FADE_MS;
+		settings.shape = DEFAULT_SHAPE;
+		settings.minDamage = DEFAULT_MIN_DAMAGE;
+	}
 
 	let spectatorActive = false;
 	let settingsAllowedActive = false;
@@ -88,6 +101,17 @@
 		fadeMs: null,
 		minDamage: null,
 	};
+
+	function resetHydratedParts() {
+		hydratedParts.r = null;
+		hydratedParts.g = null;
+		hydratedParts.b = null;
+		hydratedParts.alpha = null;
+		hydratedParts.shape = null;
+		hydratedParts.holdMs = null;
+		hydratedParts.fadeMs = null;
+		hydratedParts.minDamage = null;
+	}
 
 	let settingsUiInitialized = false;
 	let settingsModalOpen = false;
@@ -717,27 +741,33 @@
 		} catch (e) {}
 	}
 
+	// --- Portrait Highlight Styling ---
+	function applyShapeVisualStyles(ringPanel, wedgePanel, borderCol, fillCol) {
+		if (isValid(ringPanel)) {
+			ringPanel.style.border = "3px solid " + borderCol;
+			ringPanel.style.backgroundColor = fillCol;
+		}
+		if (isValid(wedgePanel)) {
+			wedgePanel.style.border = "3px solid " + borderCol;
+			wedgePanel.style.borderTopWidth = "0px";
+			wedgePanel.style.backgroundColor = fillCol;
+		}
+	}
+
 	function styleRingPanel(ring) {
 		if (!isValid(ring)) {
 			return;
 		}
 		try {
 			const isWedge = settings.shape === "wedge";
-			const borderCol = currentBorderColor();
-			const fillCol = currentFillColor();
 			ring.SetHasClass("HdiShapeWedge", isWedge);
 			ring.SetHasClass("HdiShapeCircle", !isWedge);
-			const inner = ring.FindChildTraverse("HdiPortraitRing");
-			if (isValid(inner)) {
-				inner.style.border = "3px solid " + borderCol;
-				inner.style.backgroundColor = fillCol;
-			}
-			const wedge = ring.FindChildTraverse("HdiWedgeShape");
-			if (isValid(wedge)) {
-				wedge.style.border = "3px solid " + borderCol;
-				wedge.style.borderTopWidth = "0px";
-				wedge.style.backgroundColor = fillCol;
-			}
+			applyShapeVisualStyles(
+				ring.FindChildTraverse("HdiPortraitRing"),
+				ring.FindChildTraverse("HdiWedgeShape"),
+				currentBorderColor(),
+				currentFillColor()
+			);
 		} catch (e) {}
 	}
 
@@ -842,19 +872,18 @@
 		if (isValid(previewRingPanel)) {
 			try {
 				previewRingPanel.visible = !isWedge;
-				previewRingPanel.style.border = "3px solid " + borderCol;
-				previewRingPanel.style.backgroundColor = fillCol;
 			} catch (e) {}
 		}
 
 		if (isValid(previewWedgePanel)) {
 			try {
 				previewWedgePanel.visible = isWedge;
-				previewWedgePanel.style.border = "3px solid " + borderCol;
-				previewWedgePanel.style.borderTopWidth = "0px";
-				previewWedgePanel.style.backgroundColor = fillCol;
 			} catch (e) {}
 		}
+
+		try {
+			applyShapeVisualStyles(previewRingPanel, previewWedgePanel, borderCol, fillCol);
+		} catch (e) {}
 
 		if (isValid(previewSoulsPanel)) {
 			try {
@@ -911,35 +940,18 @@
 			}
 		}
 
-		// Update Hold Time track segments.
-		for (let i = 0; i < holdSegments.length; i += 1) {
-			const seg = holdSegments[i];
-			if (isValid(seg.panel)) {
-				try {
-					seg.panel.style.backgroundColor =
-						seg.value <= settings.holdMs ? settings.color : "#222834";
-				} catch (e) {}
-			}
-		}
+		updateThresholdTrack(holdSegments, settings.holdMs);
+		updateThresholdTrack(fadeSegments, settings.fadeMs);
+		updateThresholdTrack(minDamageSegments, settings.minDamage);
+	}
 
-		// Update Fade-Out Time track segments.
-		for (let i = 0; i < fadeSegments.length; i += 1) {
-			const seg = fadeSegments[i];
+	function updateThresholdTrack(segments, activeValue) {
+		for (let i = 0; i < segments.length; i += 1) {
+			const seg = segments[i];
 			if (isValid(seg.panel)) {
 				try {
 					seg.panel.style.backgroundColor =
-						seg.value <= settings.fadeMs ? settings.color : "#222834";
-				} catch (e) {}
-			}
-		}
-
-		// Update Minimum Hero Damage track segments.
-		for (let i = 0; i < minDamageSegments.length; i += 1) {
-			const seg = minDamageSegments[i];
-			if (isValid(seg.panel)) {
-				try {
-					seg.panel.style.backgroundColor =
-						seg.value <= settings.minDamage ? settings.color : "#222834";
+						seg.value <= activeValue ? settings.color : "#222834";
 				} catch (e) {}
 			}
 		}
@@ -1005,15 +1017,7 @@
 	}
 
 	function resetSettingsToDefaults() {
-		settings.hue = DEFAULT_HUE;
-		settings.sat = DEFAULT_SAT;
-		settings.val = DEFAULT_VAL;
-		settings.color = DEFAULT_HIGHLIGHT_COLOR;
-		settings.alphaPct = DEFAULT_ALPHA_PCT;
-		settings.holdMs = DEFAULT_HOLD_MS;
-		settings.fadeMs = DEFAULT_FADE_MS;
-		settings.shape = DEFAULT_SHAPE;
-		settings.minDamage = DEFAULT_MIN_DAMAGE;
+		applyDefaultSettings();
 		commitSettings(true);
 		log(
 			"Reset highlight settings to defaults (#FF5A00, 100%, 650ms hold, 350ms fade, wedge, 1HP min)."
@@ -1785,14 +1789,7 @@
 					settingsHydrated = false;
 					settingsHydrateInFlight = false;
 					userModifiedSettings = false;
-					hydratedParts.r = null;
-					hydratedParts.g = null;
-					hydratedParts.b = null;
-					hydratedParts.alpha = null;
-					hydratedParts.shape = null;
-					hydratedParts.holdMs = null;
-					hydratedParts.fadeMs = null;
-					hydratedParts.minDamage = null;
+					resetHydratedParts();
 					if (stagingAllowed) {
 						hydrateSettingsFromHelper();
 					}

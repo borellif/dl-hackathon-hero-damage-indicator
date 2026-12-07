@@ -293,6 +293,66 @@ fn discover_auto(
     }
 }
 
+fn merge_initial_settings(config: &mut Config, settings_path: &Path) -> HighlightSettings {
+    if let Some(mut persisted) = HighlightSettings::load_from_path(settings_path) {
+        if config.hold_ms == DEFAULT_HOLD_MS {
+            config.hold_ms = persisted.hold_ms;
+        } else {
+            persisted.hold_ms = config.hold_ms;
+        }
+        if (config.min_damage - DEFAULT_MIN_DAMAGE).abs() < f32::EPSILON {
+            config.min_damage = persisted.min_damage as f32;
+        } else {
+            persisted.min_damage = (config.min_damage.round() as i64)
+                .clamp(MIN_DAMAGE_THRESHOLD as i64, MAX_DAMAGE_THRESHOLD as i64)
+                as u32;
+        }
+        persisted.sanitized()
+    } else {
+        let min_damage_setting = (config.min_damage.round() as i64)
+            .clamp(MIN_DAMAGE_THRESHOLD as i64, MAX_DAMAGE_THRESHOLD as i64)
+            as u32;
+        HighlightSettings {
+            hold_ms: config.hold_ms,
+            min_damage: min_damage_setting,
+            ..HighlightSettings::default()
+        }
+        .sanitized()
+    }
+}
+
+fn resolve_auto_replays_dir(
+    mode: &LaunchMode,
+    config: &Config,
+    deadlock_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if !matches!(mode, LaunchMode::Auto) {
+        return None;
+    }
+    let dir = deadlock_dir.and_then(resolve_replays_dir).or_else(|| {
+        config
+            .deadlock_dir
+            .as_deref()
+            .filter(|dir| dir.is_dir())
+            .map(Path::to_path_buf)
+    });
+    match dir {
+        Some(ref d) => {
+            log_status(format!(
+                "Auto mode: scanning local replays in '{}' and live SourceTV on demand (retry every {}s).",
+                d.display(),
+                AUTO_SCAN_RETRY_MS / 1000
+            ));
+        }
+        None => {
+            log_status(
+                "Auto mode: live SourceTV discovery active; pass --deadlock-dir <PATH> or --replay <FILE.dem> for local replays.",
+            );
+        }
+    }
+    dir
+}
+
 fn run_helper_loop(
     mut config: Config,
     stop_flag: Arc<AtomicBool>,
@@ -300,32 +360,7 @@ fn run_helper_loop(
     gui_mode: bool,
 ) -> ExitCode {
     let settings_path = resolve_local_settings_path();
-    let initial_settings =
-        if let Some(mut persisted) = HighlightSettings::load_from_path(&settings_path) {
-            if config.hold_ms == DEFAULT_HOLD_MS {
-                config.hold_ms = persisted.hold_ms;
-            } else {
-                persisted.hold_ms = config.hold_ms;
-            }
-            if (config.min_damage - DEFAULT_MIN_DAMAGE).abs() < f32::EPSILON {
-                config.min_damage = persisted.min_damage as f32;
-            } else {
-                persisted.min_damage = (config.min_damage.round() as i64)
-                    .clamp(MIN_DAMAGE_THRESHOLD as i64, MAX_DAMAGE_THRESHOLD as i64)
-                    as u32;
-            }
-            persisted.sanitized()
-        } else {
-            let min_damage_setting = (config.min_damage.round() as i64)
-                .clamp(MIN_DAMAGE_THRESHOLD as i64, MAX_DAMAGE_THRESHOLD as i64)
-                as u32;
-            HighlightSettings {
-                hold_ms: config.hold_ms,
-                min_damage: min_damage_setting,
-                ..HighlightSettings::default()
-            }
-            .sanitized()
-        };
+    let initial_settings = merge_initial_settings(&mut config, &settings_path);
 
     let mode = LaunchMode::from_config(&config);
     log_status(config.format_summary());
@@ -367,35 +402,7 @@ fn run_helper_loop(
         bridge.local_addr()
     ));
 
-    let replays_dir = if matches!(mode, LaunchMode::Auto) {
-        let dir = deadlock_dir
-            .as_deref()
-            .and_then(resolve_replays_dir)
-            .or_else(|| {
-                config
-                    .deadlock_dir
-                    .as_deref()
-                    .filter(|dir| dir.is_dir())
-                    .map(Path::to_path_buf)
-            });
-        match dir {
-            Some(ref d) => {
-                log_status(format!(
-                    "Auto mode: checking local replays in '{}' (offline) and live SourceTV (read-only GET) on demand (retry every {}s).",
-                    d.display(),
-                    AUTO_SCAN_RETRY_MS / 1000
-                ));
-            }
-            None => {
-                log_status(
-                    "Auto mode: live SourceTV discovery active (read-only GET); pass --deadlock-dir <PATH> or --replay <FILE.dem> for offline replays.",
-                );
-            }
-        }
-        dir
-    } else {
-        None
-    };
+    let replays_dir = resolve_auto_replays_dir(&mode, &config, deadlock_dir.as_deref());
 
     let mut live_discovery_config = LiveDiscoveryConfig::default();
     if let Some(console_log) = deadlock_dir.as_deref().and_then(resolve_console_log_path) {
@@ -893,6 +900,19 @@ mod tests {
                 .copied()
                 .filter(|e| e.game_time_sec > start_time_sec && e.game_time_sec <= end_time_sec)
                 .collect()
+        }
+
+        fn advance_cursor(
+            &self,
+            window: (f32, f32),
+            prev_cursor: Option<f32>,
+            events: &[HeroDamageEvent],
+        ) -> f32 {
+            if let Some(max_event_sec) = events.iter().map(|e| e.game_time_sec).reduce(f32::max) {
+                prev_cursor.map_or(max_event_sec, |prev| prev.max(max_event_sec))
+            } else {
+                prev_cursor.unwrap_or(window.0)
+            }
         }
 
         fn status(&self) -> hdi_helper::source::SourceStatus {

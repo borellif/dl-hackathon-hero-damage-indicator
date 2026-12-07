@@ -1,14 +1,9 @@
 /*
- * Hero Damage Portrait Indicator — Spectator Top-Bar Highlight (WF-007)
+ * Hero Damage Portrait Indicator — Spectator Top-Bar Highlight
  *
- * Renders a vivid flame-orange (#FF5A00) 3px circular border with a subtle
- * translucent tint around each Hero portrait coin (#HeroImageArea), above
- * Kill Streak particles (#KillStreakContainer) and .healthLow overlays
- * (.HeroContentsCoinBackground).
- *
- * Motion: instant pop-in and steady hold while .HdiActive (no pulsing),
- * smooth 0.35s ease-out @keyframes fade-out (.HdiFadeOut) when linger ends,
- * and immediate clear on .Dead (.HdiInstantClear).
+ * Renders a configurable Spectate Wedge (default) or Circle Ring around each
+ * top-bar Hero portrait (#HeroImageArea), layered behind the hero portrait and
+ * above Kill Streak particles (#KillStreakContainer) and .healthLow overlays.
  */
 
 @keyframes 'HdiFadeOut'

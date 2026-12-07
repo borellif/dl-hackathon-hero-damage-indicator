@@ -1,4 +1,4 @@
-"""Automated structure, compilation-parity, and spec tests for mod/panorama/ (HDI-007)."""
+"""Automated structure, compilation-parity, and spec tests for mod/panorama/."""
 
 from __future__ import annotations
 

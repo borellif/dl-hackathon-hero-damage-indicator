@@ -1,4 +1,4 @@
-"""Automated verification tests for Hackathon Showcase visuals (HDI-013)."""
+"""Automated verification tests for showcase visuals."""
 
 from __future__ import annotations
 
