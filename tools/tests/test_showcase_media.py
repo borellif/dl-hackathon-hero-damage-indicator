@@ -14,11 +14,16 @@ MAX_GIF_BYTES = 10 * 1024 * 1024  # 10 MB GitHub inline rendering limit
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 GIF_SIGNATURES = (b"GIF89a", b"GIF87a")
 
-REQUIRED_GIF = "hero-teamfight.gif"
+REQUIRED_GIFS = (
+    "hero-teamfight.gif",
+    "hero-teamfight-circle.gif",
+)
 REQUIRED_PNGS = (
     "before-after-top-bar.png",
     "layering-killstreak-lowhp.png",
     "helper-status-window.png",
+    "escape-menu-entry.png",
+    "settings-modal.png",
 )
 FORBIDDEN_MEDIA_SUFFIXES = frozenset({".mp4", ".mkv", ".avi", ".dem"})
 
@@ -53,25 +58,26 @@ class ShowcaseMediaTests(unittest.TestCase):
             SCREENSHOTS_DIR.is_dir(),
             f"Missing showcase screenshots directory: {SCREENSHOTS_DIR}",
         )
-        for filename in (REQUIRED_GIF, *REQUIRED_PNGS):
+        for filename in (*REQUIRED_GIFS, *REQUIRED_PNGS):
             path = SCREENSHOTS_DIR / filename
             self.assertTrue(path.is_file(), f"Missing required showcase asset: {path}")
 
-    def test_hero_teamfight_gif_valid_and_under_10mb(self) -> None:
-        gif_path = SCREENSHOTS_DIR / REQUIRED_GIF
-        self.assertTrue(gif_path.is_file(), f"Missing {gif_path}")
+    def test_hero_teamfight_gifs_valid_and_under_10mb(self) -> None:
+        for filename in REQUIRED_GIFS:
+            gif_path = SCREENSHOTS_DIR / filename
+            self.assertTrue(gif_path.is_file(), f"Missing {gif_path}")
 
-        size_bytes = gif_path.stat().st_size
-        self.assertGreater(size_bytes, 0, f"{gif_path.name} is empty")
-        self.assertLessEqual(
-            size_bytes,
-            MAX_GIF_BYTES,
-            f"{gif_path.name} is {size_bytes:,} bytes, exceeding the 10 MB ({MAX_GIF_BYTES:,} bytes) GitHub cap",
-        )
+            size_bytes = gif_path.stat().st_size
+            self.assertGreater(size_bytes, 0, f"{gif_path.name} is empty")
+            self.assertLessEqual(
+                size_bytes,
+                MAX_GIF_BYTES,
+                f"{gif_path.name} is {size_bytes:,} bytes, exceeding the 10 MB ({MAX_GIF_BYTES:,} bytes) GitHub cap",
+            )
 
-        width, height = _read_gif_dimensions(gif_path)
-        self.assertGreater(width, 0, f"{gif_path.name} has zero width")
-        self.assertGreater(height, 0, f"{gif_path.name} has zero height")
+            width, height = _read_gif_dimensions(gif_path)
+            self.assertGreater(width, 0, f"{gif_path.name} has zero width")
+            self.assertGreater(height, 0, f"{gif_path.name} has zero height")
 
     def test_required_pngs_have_valid_headers_and_dimensions(self) -> None:
         for filename in REQUIRED_PNGS:
