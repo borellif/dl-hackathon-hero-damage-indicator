@@ -3,6 +3,7 @@
 		<include src="s2r://panorama/styles/custom/hdi_settings.vcss_c" />
 	</styles>
 	<Panel class="HdiSettingsRoot" hittest="false" hittestchildren="true">
+		<Panel id="HdiSettingsBackdrop" class="HdiSettingsBackdrop" hittest="true" />
 		<Panel id="HdiSettingsModal" class="HdiSettingsModal" hittest="true" hittestchildren="true">
 			<Panel class="HdiSettingsHeader" hittest="false" hittestchildren="true">
 				<Panel class="HdiSettingsTitleBlock" hittest="false">

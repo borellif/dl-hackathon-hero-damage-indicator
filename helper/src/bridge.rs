@@ -288,10 +288,95 @@ fade_ms = {}\n",
         Some(Self::from_toml_str(&raw))
     }
 
+    /// Parses the `#RRGGBB` color into `(r, g, b)` bytes, falling back to `#FF5A00`.
+    #[must_use]
+    pub fn rgb_bytes(&self) -> (u8, u8, u8) {
+        let normalized =
+            normalize_hex_color(&self.color).unwrap_or_else(|| DEFAULT_HIGHLIGHT_COLOR.to_string());
+        let hex = normalized.trim_start_matches('#');
+        let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0xFF);
+        let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0x5A);
+        let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0x00);
+        (r, g, b)
+    }
+
     /// Saves settings to a local TOML file (never transmits off-host).
     pub fn save_to_path(&self, path: &Path) -> io::Result<()> {
         fs::write(path, self.to_toml_string())
     }
+}
+
+/// Encodes a valid 1-bit indexed fully-transparent PNG with exact pixel dimensions
+/// `(width, height)`. Used by `/settings/{rg,ba,timing}` so Deadlock Panorama can
+/// hydrate persisted settings from `hdi-helper` over `<Image>` without `fetch()`.
+#[must_use]
+pub fn encode_transparent_1bit_png(width: u32, height: u32) -> Vec<u8> {
+    let w = width.max(1);
+    let h = height.max(1);
+
+    let row_bytes = 1usize + (w as usize).div_ceil(8);
+    let raw_len = row_bytes.saturating_mul(h as usize);
+
+    // Build zlib stream with uncompressed DEFLATE stored blocks of all-zero bytes.
+    let mut zlib = Vec::with_capacity(raw_len + 32);
+    zlib.push(0x78);
+    zlib.push(0x01);
+
+    let mut remaining = raw_len;
+    while remaining > 0 {
+        let block_len = remaining.min(65_535);
+        remaining -= block_len;
+        let bfinal = u8::from(remaining == 0);
+        zlib.push(bfinal);
+        let len_u16 = block_len as u16;
+        zlib.extend_from_slice(&len_u16.to_le_bytes());
+        zlib.extend_from_slice(&(!len_u16).to_le_bytes());
+        zlib.resize(zlib.len() + block_len, 0u8);
+    }
+
+    // Adler-32 of `raw_len` zero bytes: s1 stays 1, s2 increments by 1 per byte mod 65521.
+    let s1: u32 = 1;
+    let s2: u32 = (raw_len as u64 % 65_521) as u32;
+    let adler32 = (s2 << 16) | s1;
+    zlib.extend_from_slice(&adler32.to_be_bytes());
+
+    let mut out = Vec::with_capacity(zlib.len() + 96);
+    out.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&w.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&h.to_be_bytes());
+    ihdr[8] = 1; // bit depth = 1
+    ihdr[9] = 3; // color type = indexed palette
+    ihdr[10] = 0; // compression
+    ihdr[11] = 0; // filter
+    ihdr[12] = 0; // interlace
+    write_png_chunk(&mut out, b"IHDR", &ihdr);
+    write_png_chunk(&mut out, b"PLTE", &[0, 0, 0]);
+    write_png_chunk(&mut out, b"tRNS", &[0]);
+    write_png_chunk(&mut out, b"IDAT", &zlib);
+    write_png_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+fn write_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    let crc = crc32_two_slices(chunk_type, data);
+    out.extend_from_slice(&crc.to_be_bytes());
+}
+
+fn crc32_two_slices(a: &[u8], b: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in a.iter().chain(b.iter()) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
 }
 
 /// Normalizes a 6-digit RGB hex color (`"#ff5a00"` or `"ff5a00"`) into `"#FF5A00"`.
@@ -781,6 +866,7 @@ enum RequestRead {
 
 enum RouteOutcome {
     OkPng,
+    DynamicPng(Vec<u8>),
     NotFound,
     MethodNotAllowed,
     BadRequest,
@@ -810,26 +896,49 @@ fn handle_connection(mut stream: TcpStream, state: &BridgeState, shutdown: &Atom
                 Ok(RequestRead::TooLarge) => (RouteOutcome::BadRequest, false),
                 Ok(RequestRead::Head(head)) => {
                     let outcome = route_request(&head, state);
-                    let can_keep_alive =
-                        matches!(outcome, RouteOutcome::OkPng | RouteOutcome::NotFound)
-                            && wants_keep_alive(&head)
-                            && !shutdown.load(Ordering::Acquire)
-                            && req_idx + 1 < MAX_KEEPALIVE_REQUESTS;
+                    let can_keep_alive = matches!(
+                        outcome,
+                        RouteOutcome::OkPng | RouteOutcome::DynamicPng(_) | RouteOutcome::NotFound
+                    ) && wants_keep_alive(&head)
+                        && !shutdown.load(Ordering::Acquire)
+                        && req_idx + 1 < MAX_KEEPALIVE_REQUESTS;
                     (outcome, can_keep_alive)
                 }
                 Err(_) => return,
             };
 
-        let response: &[u8] = match (outcome, keep_alive) {
-            (RouteOutcome::OkPng, true) => &OK_PNG_KEEPALIVE_RESPONSE,
-            (RouteOutcome::OkPng, false) => &OK_PNG_RESPONSE,
-            (RouteOutcome::NotFound, true) => NOT_FOUND_KEEPALIVE_RESPONSE,
-            (RouteOutcome::NotFound, false) => NOT_FOUND_RESPONSE,
-            (RouteOutcome::MethodNotAllowed, _) => METHOD_NOT_ALLOWED_RESPONSE,
-            (RouteOutcome::BadRequest, _) => BAD_REQUEST_RESPONSE,
+        let write_ok = match (outcome, keep_alive) {
+            (RouteOutcome::OkPng, true) => {
+                stream.write_all(&OK_PNG_KEEPALIVE_RESPONSE).is_ok() && stream.flush().is_ok()
+            }
+            (RouteOutcome::OkPng, false) => {
+                stream.write_all(&OK_PNG_RESPONSE).is_ok() && stream.flush().is_ok()
+            }
+            (RouteOutcome::DynamicPng(png), ka) => {
+                let conn = if ka { "keep-alive" } else { "close" };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: {conn}\r\n\r\n",
+                    png.len()
+                );
+                stream.write_all(header.as_bytes()).is_ok()
+                    && stream.write_all(&png).is_ok()
+                    && stream.flush().is_ok()
+            }
+            (RouteOutcome::NotFound, true) => {
+                stream.write_all(NOT_FOUND_KEEPALIVE_RESPONSE).is_ok() && stream.flush().is_ok()
+            }
+            (RouteOutcome::NotFound, false) => {
+                stream.write_all(NOT_FOUND_RESPONSE).is_ok() && stream.flush().is_ok()
+            }
+            (RouteOutcome::MethodNotAllowed, _) => {
+                stream.write_all(METHOD_NOT_ALLOWED_RESPONSE).is_ok() && stream.flush().is_ok()
+            }
+            (RouteOutcome::BadRequest, _) => {
+                stream.write_all(BAD_REQUEST_RESPONSE).is_ok() && stream.flush().is_ok()
+            }
         };
 
-        if stream.write_all(response).is_err() || stream.flush().is_err() {
+        if !write_ok {
             return;
         }
 
@@ -972,6 +1081,27 @@ fn route_request(request_head: &str, state: &BridgeState) -> RouteOutcome {
         let updated = apply_settings_query(query, &state.settings());
         state.update_settings(updated);
         return RouteOutcome::OkPng;
+    }
+
+    if path == "/settings/rg" {
+        let (r, g, _) = state.settings().rgb_bytes();
+        let png = encode_transparent_1bit_png((u32::from(r) + 1) * 2, (u32::from(g) + 1) * 2);
+        return RouteOutcome::DynamicPng(png);
+    }
+
+    if path == "/settings/ba" {
+        let s = state.settings();
+        let (_, _, b) = s.rgb_bytes();
+        let png = encode_transparent_1bit_png((u32::from(b) + 1) * 2, (u32::from(s.alpha) + 1) * 2);
+        return RouteOutcome::DynamicPng(png);
+    }
+
+    if path == "/settings/timing" {
+        let s = state.settings();
+        let hold_step = ((s.hold_ms / 10) as u32 + 1) * 2;
+        let fade_step = ((s.fade_ms / 10) as u32 + 1) * 2;
+        let png = encode_transparent_1bit_png(hold_step, fade_step);
+        return RouteOutcome::DynamicPng(png);
     }
 
     if let Some(slot_index) = parse_slot_index(path) {
@@ -1781,5 +1911,54 @@ mod tests {
         assert_eq!(sanitized.alpha, 100);
         assert_eq!(sanitized.hold_ms, MIN_HOLD_MS);
         assert_eq!(sanitized.fade_ms, MAX_FADE_MS);
+    }
+
+    #[test]
+    fn settings_sync_png_endpoints_encode_exact_persisted_dimensions() {
+        let persisted = HighlightSettings {
+            color: "#12AB34".to_string(),
+            alpha: 75,
+            hold_ms: 1_250,
+            fade_ms: 450,
+        };
+        let state = Arc::new(BridgeState::with_settings(persisted));
+        let server = BridgeServer::bind(0, Arc::clone(&state)).expect("bind loopback");
+        let addr = server.local_addr();
+
+        let parse_png_dims = |body: &[u8]| -> (u32, u32) {
+            assert!(body.len() > 33, "PNG too small");
+            assert_eq!(
+                &body[0..8],
+                &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+            );
+            assert_eq!(&body[12..16], b"IHDR");
+            let w = u32::from_be_bytes([body[16], body[17], body[18], body[19]]);
+            let h = u32::from_be_bytes([body[20], body[21], body[22], body[23]]);
+            assert_eq!(&body[body.len() - 8..body.len() - 4], b"IEND");
+            (w, h)
+        };
+
+        let rg = send_raw_request(
+            addr,
+            b"GET /settings/rg?t=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(rg.status_code(), 200);
+        assert_eq!(parse_png_dims(&rg.body), ((0x12 + 1) * 2, (0xAB + 1) * 2));
+
+        let ba = send_raw_request(
+            addr,
+            b"GET /settings/ba?t=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(ba.status_code(), 200);
+        assert_eq!(parse_png_dims(&ba.body), ((0x34 + 1) * 2, (75 + 1) * 2));
+
+        let timing = send_raw_request(
+            addr,
+            b"GET /settings/timing?t=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(timing.status_code(), 200);
+        assert_eq!(parse_png_dims(&timing.body), ((125 + 1) * 2, (45 + 1) * 2));
+
+        server.shutdown();
     }
 }

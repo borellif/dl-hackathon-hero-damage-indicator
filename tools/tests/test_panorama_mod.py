@@ -103,17 +103,13 @@ class PanoramaXmlAndCssSpecTests(unittest.TestCase):
 
         style_srcs = [el.attrib.get("src", "") for el in root.findall("./styles/include")]
         self.assertIn("s2r://panorama/styles/hud_spectate_bar.vcss", style_srcs)
-        self.assertIn("s2r://panorama/styles/custom/hdi_settings.vcss_c", style_srcs)
 
         script_srcs = [el.attrib.get("src", "") for el in root.findall("./scripts/include")]
         self.assertEqual(script_srcs, ["s2r://panorama/scripts/custom/hdi_bridge.vjs_c"])
 
         panel_ids = {el.attrib.get("id") for el in root.iter("Panel") if "id" in el.attrib}
-        for required_id in ("spectate_target", "camera_section", "fow_view_section", "HdiSettingsHost"):
+        for required_id in ("spectate_target", "camera_section", "fow_view_section"):
             self.assertIn(required_id, panel_ids)
-
-        button_ids = {el.attrib.get("id") for el in root.iter("Button") if "id" in el.attrib}
-        self.assertIn("HdiSettingsToggleBtn", button_ids)
 
     def test_hdi_settings_xml_and_css_define_wheel_opacity_timers_and_reset(self) -> None:
         xml_path = PANORAMA_SRC_DIR / "layout" / "custom" / "hdi_settings.xml"
@@ -208,11 +204,17 @@ class PanoramaBridgeScriptTests(unittest.TestCase):
         self.assertIn('"/slot/"', self.js_text)
         self.assertIn('"/heartbeat?clock="', self.js_text)
         self.assertIn('"/settings?color="', self.js_text)
+        self.assertIn('"/settings/rg?t="', self.js_text)
+        self.assertIn('"/settings/ba?t="', self.js_text)
+        self.assertIn('"/settings/timing?t="', self.js_text)
         self.assertIn('"&alpha="', self.js_text)
         self.assertIn('"&hold_ms="', self.js_text)
         self.assertIn('"&fade_ms="', self.js_text)
         self.assertIn('"&reset=1"', self.js_text)
         self.assertIn("file://{resources}/layout/custom/hdi_settings.xml", self.js_text)
+        self.assertIn("FeedbackRow", self.js_text)
+        self.assertIn("HdiEscSettingsBtn", self.js_text)
+        self.assertIn("Hero Damage Indicator Settings", self.js_text)
         self.assertIn("DEFAULT_HOLD_MS = 650", self.js_text)
         self.assertIn("DEFAULT_FADE_MS = 350", self.js_text)
         self.assertIn('"&slots="', self.js_text)

@@ -59,15 +59,33 @@
 	let slotSeq = 0;
 	let heartbeatSeq = 0;
 	let settingsSeq = 0;
+	let hydrateSeq = 0;
+	let settingsHydrated = false;
+	let settingsHydrateInFlight = false;
+	let userModifiedSettings = false;
+	let lastSettingsUiProbeMs = 0;
 	let heartbeatImg = null;
 	let settingsImg = null;
+	let syncRgImg = null;
+	let syncBaImg = null;
+	let syncTimingImg = null;
+	const hydratedParts = {
+		r: null,
+		g: null,
+		b: null,
+		alpha: null,
+		holdMs: null,
+		fadeMs: null,
+	};
 
 	let settingsUiInitialized = false;
 	let settingsModalOpen = false;
 	let previewAnimGen = 0;
+	let escMenuPanel = null;
 	let toggleBtnPanel = null;
 	let toggleSwatchPanel = null;
 	let settingsHostPanel = null;
+	let settingsBackdropPanel = null;
 	let settingsModalPanel = null;
 	let wheelCursorPanel = null;
 	let previewRingPanel = null;
@@ -163,6 +181,30 @@
 		);
 	}
 
+	function rgbToHsv(rByte, gByte, bByte) {
+		const r = clamp(rByte, 0, 255) / 255.0;
+		const g = clamp(gByte, 0, 255) / 255.0;
+		const b = clamp(bByte, 0, 255) / 255.0;
+		const max = Math.max(r, g, b);
+		const min = Math.min(r, g, b);
+		const d = max - min;
+		let h = 0;
+		if (d > 0) {
+			if (max === r) {
+				h = 60.0 * (((g - b) / d) % 6);
+			} else if (max === g) {
+				h = 60.0 * ((b - r) / d + 2);
+			} else {
+				h = 60.0 * ((r - g) / d + 4);
+			}
+		}
+		if (h < 0) {
+			h += 360.0;
+		}
+		const s = max === 0 ? 0 : d / max;
+		return { h: h, s: s, v: max };
+	}
+
 	function colorWithAlphaPct(rgbHex, alphaPct) {
 		const alphaByte = Math.round((clamp(alphaPct, 0, 100) / 100) * 255);
 		return rgbHex + byteToHex(alphaByte);
@@ -183,6 +225,16 @@
 
 	function currentFadeCss() {
 		return currentFadeSec().toFixed(2) + "s";
+	}
+
+	function getTopMostRoot() {
+		let panel = $.GetContextPanel();
+		let topMost = panel;
+		while (isValid(panel)) {
+			topMost = panel;
+			panel = panel.GetParent();
+		}
+		return topMost;
 	}
 
 	function getHudRoot() {
@@ -206,6 +258,79 @@
 			} catch (e) {}
 		}
 		return topMost;
+	}
+
+	function findEscapeMenuRootFromChild(child) {
+		let panel = child;
+		let fallback = child;
+		while (isValid(panel)) {
+			try {
+				if (isValid(panel.FindChild("EscapeBackground"))) {
+					return panel;
+				}
+				if (panel.BHasClass("ShowEscapeMenu")) {
+					return panel;
+				}
+				const parent = panel.GetParent();
+				if (isValid(parent) && (parent.id === "Hud" || !isValid(parent.GetParent()))) {
+					return panel;
+				}
+			} catch (e) {}
+			fallback = panel;
+			panel = panel.GetParent();
+		}
+		return fallback;
+	}
+
+	function findEscapeMenu() {
+		if (isValid(escMenuPanel)) {
+			return escMenuPanel;
+		}
+		const topMost = getTopMostRoot();
+		if (!isValid(topMost)) {
+			return null;
+		}
+		try {
+			const escBg = topMost.FindChildTraverse("EscapeBackground");
+			if (isValid(escBg) && isValid(escBg.GetParent())) {
+				escMenuPanel = escBg.GetParent();
+				return escMenuPanel;
+			}
+		} catch (e) {}
+		try {
+			const pf = topMost.FindChildTraverse("PlayerFeedback");
+			if (isValid(pf)) {
+				escMenuPanel = findEscapeMenuRootFromChild(pf);
+				return escMenuPanel;
+			}
+		} catch (e) {}
+		try {
+			const rows = topMost.FindChildrenWithClassTraverse("FeedbackRow");
+			if (rows && rows.length > 0 && isValid(rows[0])) {
+				escMenuPanel = findEscapeMenuRootFromChild(rows[0]);
+				return escMenuPanel;
+			}
+		} catch (e) {}
+		try {
+			const sRows = topMost.FindChildrenWithClassTraverse("SettingsRow");
+			if (sRows && sRows.length > 0 && isValid(sRows[0])) {
+				escMenuPanel = findEscapeMenuRootFromChild(sRows[0]);
+				return escMenuPanel;
+			}
+		} catch (e) {}
+		return null;
+	}
+
+	function isEscapeMenuShowing() {
+		const esc = findEscapeMenu();
+		if (!isValid(esc)) {
+			return false;
+		}
+		try {
+			return !!esc.BHasClass("ShowEscapeMenu");
+		} catch (e) {
+			return false;
+		}
 	}
 
 	function anyAncestorHasClass(startPanel, classNames) {
@@ -260,6 +385,92 @@
 		return img;
 	}
 
+	function ensureSyncImage(ctx, panelId) {
+		let img = ctx.FindChildTraverse(panelId);
+		if (!isValid(img)) {
+			img = $.CreatePanel("Image", ctx, panelId);
+			if (isValid(img)) {
+				img.visible = true;
+				img.hittest = false;
+				img.style.opacity = "0.0";
+				img.style.position = "-9999px -9999px 0px";
+			}
+		}
+		return img;
+	}
+
+	function decodeSyncDimension(actualPx, uiScale) {
+		const scale = uiScale && uiScale > 0.01 ? uiScale : 1.0;
+		const unscaled = Math.round(actualPx / scale);
+		if (unscaled < 2) {
+			return null;
+		}
+		return Math.round(unscaled / 2) - 1;
+	}
+
+	function tryApplyHydratedSettings() {
+		if (
+			userModifiedSettings ||
+			hydratedParts.r === null ||
+			hydratedParts.g === null ||
+			hydratedParts.b === null ||
+			hydratedParts.alpha === null ||
+			hydratedParts.holdMs === null ||
+			hydratedParts.fadeMs === null
+		) {
+			return;
+		}
+		settingsHydrated = true;
+		settingsHydrateInFlight = false;
+
+		const r = clamp(hydratedParts.r, 0, 255);
+		const g = clamp(hydratedParts.g, 0, 255);
+		const b = clamp(hydratedParts.b, 0, 255);
+		const hsv = rgbToHsv(r, g, b);
+		settings.hue = hsv.h;
+		settings.sat = hsv.s;
+		settings.val = clamp(hsv.v, MIN_VAL_PCT / 100.0, MAX_VAL_PCT / 100.0);
+		settings.color = "#" + byteToHex(r) + byteToHex(g) + byteToHex(b);
+		settings.alphaPct = clamp(hydratedParts.alpha, MIN_ALPHA_PCT, MAX_ALPHA_PCT);
+		settings.holdMs = clamp(hydratedParts.holdMs, MIN_HOLD_MS, MAX_HOLD_MS);
+		settings.fadeMs = clamp(hydratedParts.fadeMs, MIN_FADE_MS, MAX_FADE_MS);
+
+		applySettingsToAllCachedPanels();
+		updateSettingsUiVisuals();
+		log(
+			"Hydrated persisted settings from helper (" +
+				settings.color +
+				", " +
+				settings.alphaPct +
+				"%, " +
+				settings.holdMs +
+				"ms hold, " +
+				settings.fadeMs +
+				"ms fade)."
+		);
+	}
+
+	function hydrateSettingsFromHelper() {
+		if (settingsHydrated || settingsHydrateInFlight || userModifiedSettings || !spectatorActive) {
+			return;
+		}
+		if (!ensureImagePool()) {
+			return;
+		}
+		if (!isValid(syncRgImg) || !isValid(syncBaImg) || !isValid(syncTimingImg)) {
+			return;
+		}
+		settingsHydrateInFlight = true;
+		hydrateSeq += 1;
+		try {
+			syncRgImg.SetImage(BRIDGE_URL + "/settings/rg?t=" + hydrateSeq);
+			syncBaImg.SetImage(BRIDGE_URL + "/settings/ba?t=" + hydrateSeq);
+			syncTimingImg.SetImage(BRIDGE_URL + "/settings/timing?t=" + hydrateSeq);
+		} catch (e) {
+			settingsHydrateInFlight = false;
+		}
+	}
+
 	function ensureImagePool() {
 		const ctx = $.GetContextPanel();
 		if (!isValid(ctx)) {
@@ -272,6 +483,16 @@
 
 		if (!isValid(settingsImg)) {
 			settingsImg = ensureHiddenImage(ctx, "HdiSettingsImg");
+		}
+
+		if (!isValid(syncRgImg)) {
+			syncRgImg = ensureSyncImage(ctx, "HdiSyncRgImg");
+		}
+		if (!isValid(syncBaImg)) {
+			syncBaImg = ensureSyncImage(ctx, "HdiSyncBaImg");
+		}
+		if (!isValid(syncTimingImg)) {
+			syncTimingImg = ensureSyncImage(ctx, "HdiSyncTimingImg");
 		}
 
 		for (let i = 0; i < SLOT_COUNT; i += 1) {
@@ -290,6 +511,48 @@
 				try {
 					pid = panel ? String(panel.id) : "";
 				} catch (e) {}
+
+				if (pid === "HdiHeartbeatImg") {
+					if (!settingsHydrated && !settingsHydrateInFlight && !userModifiedSettings) {
+						hydrateSettingsFromHelper();
+					}
+					return;
+				}
+
+				if (pid === "HdiSyncRgImg" || pid === "HdiSyncBaImg" || pid === "HdiSyncTimingImg") {
+					const targetPanel = panel;
+					$.Schedule(0.05, function () {
+						if (!isValid(targetPanel) || userModifiedSettings) {
+							return;
+						}
+						try {
+							const wVal = decodeSyncDimension(
+								targetPanel.actuallayoutwidth,
+								targetPanel.actualuiscale_x
+							);
+							const hVal = decodeSyncDimension(
+								targetPanel.actuallayoutheight,
+								targetPanel.actualuiscale_y
+							);
+							if (wVal === null || hVal === null) {
+								return;
+							}
+							if (pid === "HdiSyncRgImg") {
+								hydratedParts.r = wVal;
+								hydratedParts.g = hVal;
+							} else if (pid === "HdiSyncBaImg") {
+								hydratedParts.b = wVal;
+								hydratedParts.alpha = hVal;
+							} else if (pid === "HdiSyncTimingImg") {
+								hydratedParts.holdMs = wVal * 10;
+								hydratedParts.fadeMs = hVal * 10;
+							}
+							tryApplyHydratedSettings();
+						} catch (e) {}
+					});
+					return;
+				}
+
 				if (pid.indexOf("HdiSlotImg_") !== 0) {
 					return;
 				}
@@ -501,6 +764,8 @@
 	}
 
 	function commitSettings(isReset) {
+		userModifiedSettings = true;
+		settingsHydrated = true;
 		applySettingsToAllCachedPanels();
 		updateSettingsUiVisuals();
 		syncSettingsToHelper(isReset);
@@ -665,6 +930,19 @@
 
 	function setSettingsModalOpen(open) {
 		settingsModalOpen = !!(open && spectatorActive);
+		if (isValid(settingsHostPanel)) {
+			try {
+				settingsHostPanel.visible = settingsModalOpen;
+				settingsHostPanel.hittest = settingsModalOpen;
+				settingsHostPanel.hittestchildren = settingsModalOpen;
+			} catch (e) {}
+		}
+		if (isValid(settingsBackdropPanel)) {
+			try {
+				settingsBackdropPanel.visible = settingsModalOpen;
+				settingsBackdropPanel.hittest = settingsModalOpen;
+			} catch (e) {}
+		}
 		if (isValid(settingsModalPanel)) {
 			try {
 				settingsModalPanel.visible = settingsModalOpen;
@@ -672,24 +950,12 @@
 				settingsModalPanel.hittestchildren = settingsModalOpen;
 			} catch (e) {}
 		}
-		if (isValid(toggleBtnPanel)) {
-			try {
-				toggleBtnPanel.SetHasClass("HdiModalOpen", settingsModalOpen);
-			} catch (e) {}
-		}
 		if (settingsModalOpen) {
 			updateSettingsUiVisuals();
 		}
 	}
 
-	function setToggleButtonVisible(visible) {
-		if (!isValid(toggleBtnPanel)) {
-			const ctx = $.GetContextPanel();
-			if (isValid(ctx)) {
-				toggleBtnPanel = ctx.FindChildTraverse("HdiSettingsToggleBtn");
-				toggleSwatchPanel = ctx.FindChildTraverse("HdiToggleSwatch");
-			}
-		}
+	function setEscMenuButtonVisible(visible) {
 		if (isValid(toggleBtnPanel)) {
 			try {
 				toggleBtnPanel.visible = visible;
@@ -698,27 +964,135 @@
 		}
 	}
 
+	function ensureEscapeMenuButton(escMenu) {
+		if (isValid(toggleBtnPanel)) {
+			return toggleBtnPanel;
+		}
+		let existing = null;
+		try {
+			existing = escMenu.FindChildTraverse("HdiEscSettingsBtn");
+		} catch (e) {}
+		if (isValid(existing)) {
+			toggleBtnPanel = existing;
+			toggleSwatchPanel = existing.FindChildTraverse("HdiToggleSwatch");
+			return existing;
+		}
+
+		let feedbackRow = null;
+		try {
+			const rows = escMenu.FindChildrenWithClassTraverse("FeedbackRow");
+			if (rows && rows.length > 0 && isValid(rows[0])) {
+				feedbackRow = rows[0];
+			}
+		} catch (e) {}
+		if (!isValid(feedbackRow)) {
+			try {
+				const pf = escMenu.FindChildTraverse("PlayerFeedback");
+				if (isValid(pf)) {
+					feedbackRow = pf.GetParent();
+				}
+			} catch (e) {}
+		}
+
+		let settingsRow = null;
+		try {
+			const sRows = escMenu.FindChildrenWithClassTraverse("SettingsRow");
+			if (sRows && sRows.length > 0 && isValid(sRows[0])) {
+				settingsRow = sRows[0];
+			}
+		} catch (e) {}
+
+		const menuContainer = isValid(feedbackRow)
+			? feedbackRow.GetParent()
+			: isValid(settingsRow)
+				? settingsRow.GetParent()
+				: null;
+		if (!isValid(menuContainer)) {
+			return null;
+		}
+
+		const btn = $.CreatePanel("Button", menuContainer, "HdiEscSettingsBtn");
+		if (!isValid(btn)) {
+			return null;
+		}
+		btn.AddClass("nav_menu_item");
+		btn.AddClass("small");
+		btn.hittest = true;
+		btn.hittestchildren = false;
+		btn.style.flowChildren = "right";
+		btn.style.verticalAlign = "center";
+		btn.style.marginTop = "4px";
+		btn.style.marginBottom = "4px";
+
+		const swatch = $.CreatePanel("Panel", btn, "HdiToggleSwatch");
+		if (isValid(swatch)) {
+			swatch.hittest = false;
+			swatch.style.width = "12px";
+			swatch.style.height = "12px";
+			swatch.style.verticalAlign = "center";
+			swatch.style.marginRight = "10px";
+			swatch.style.borderRadius = "50%";
+			swatch.style.backgroundColor = currentBorderColor();
+			swatch.style.border = "1px solid #FFFFFFCC";
+		}
+
+		const lbl = $.CreatePanel("Label", btn, "HdiEscSettingsLabel");
+		if (isValid(lbl)) {
+			lbl.hittest = false;
+			lbl.text = "Hero Damage Indicator Settings";
+			lbl.style.verticalAlign = "center";
+		}
+
+		try {
+			if (isValid(feedbackRow)) {
+				menuContainer.MoveChildAfter(btn, feedbackRow);
+			} else if (isValid(settingsRow)) {
+				menuContainer.MoveChildBefore(btn, settingsRow);
+			}
+		} catch (e) {}
+
+		log("Injected Escape Menu button 'Hero Damage Indicator Settings' below Player Feedback.");
+		toggleBtnPanel = btn;
+		toggleSwatchPanel = swatch;
+		return btn;
+	}
+
 	function ensureSettingsUi() {
-		if (settingsUiInitialized) {
+		if (settingsUiInitialized && isValid(toggleBtnPanel) && isValid(settingsModalPanel)) {
 			return true;
 		}
-		const ctx = $.GetContextPanel();
-		if (!isValid(ctx)) {
+		const escMenu = findEscapeMenu();
+		if (!isValid(escMenu)) {
 			return false;
 		}
 
-		toggleBtnPanel = ctx.FindChildTraverse("HdiSettingsToggleBtn");
-		toggleSwatchPanel = ctx.FindChildTraverse("HdiToggleSwatch");
-		settingsHostPanel = ctx.FindChildTraverse("HdiSettingsHost");
-		if (!isValid(toggleBtnPanel) || !isValid(settingsHostPanel)) {
+		const escBtn = ensureEscapeMenuButton(escMenu);
+		if (!isValid(escBtn)) {
 			return false;
 		}
 
-		let loadedRoot = settingsHostPanel.FindChildTraverse("HdiSettingsModal");
-		if (!isValid(loadedRoot)) {
+		settingsHostPanel = escMenu.FindChildTraverse("HdiSettingsHost");
+		if (!isValid(settingsHostPanel)) {
+			settingsHostPanel = $.CreatePanel("Panel", escMenu, "HdiSettingsHost");
+			if (isValid(settingsHostPanel)) {
+				settingsHostPanel.AddClass("HdiSettingsHost");
+				settingsHostPanel.hittest = false;
+				settingsHostPanel.hittestchildren = false;
+				settingsHostPanel.style.width = "100%";
+				settingsHostPanel.style.height = "100%";
+				settingsHostPanel.style.zIndex = "999";
+			}
+		}
+		if (!isValid(settingsHostPanel)) {
+			return false;
+		}
+
+		let loadedModal = settingsHostPanel.FindChildTraverse("HdiSettingsModal");
+		if (!isValid(loadedModal)) {
 			settingsHostPanel.BLoadLayout(SETTINGS_LAYOUT, false, false);
 		}
 
+		settingsBackdropPanel = settingsHostPanel.FindChildTraverse("HdiSettingsBackdrop");
 		settingsModalPanel = settingsHostPanel.FindChildTraverse("HdiSettingsModal");
 		if (!isValid(settingsModalPanel)) {
 			return false;
@@ -782,9 +1156,14 @@
 			}
 		};
 
-		toggleBtnPanel.SetPanelEvent("onactivate", function () {
+		escBtn.SetPanelEvent("onactivate", function () {
 			setSettingsModalOpen(!settingsModalOpen);
 		});
+		if (isValid(settingsBackdropPanel)) {
+			settingsBackdropPanel.SetPanelEvent("onactivate", function () {
+				setSettingsModalOpen(false);
+			});
+		}
 		wireBtn("HdiSettingsCloseBtn", function () {
 			setSettingsModalOpen(false);
 		});
@@ -1117,10 +1496,26 @@
 			if (isSpectating(root)) {
 				if (!spectatorActive) {
 					spectatorActive = true;
+					settingsHydrated = false;
+					settingsHydrateInFlight = false;
+					userModifiedSettings = false;
+					hydratedParts.r = null;
+					hydratedParts.g = null;
+					hydratedParts.b = null;
+					hydratedParts.alpha = null;
+					hydratedParts.holdMs = null;
+					hydratedParts.fadeMs = null;
 					log("Spectator/replay mode active; bridge polling enabled.");
 				}
-				setToggleButtonVisible(true);
-				ensureSettingsUi();
+				const probeNow = Date.now();
+				if (!settingsUiInitialized && probeNow - lastSettingsUiProbeMs >= 500) {
+					lastSettingsUiProbeMs = probeNow;
+					ensureSettingsUi();
+				}
+				setEscMenuButtonVisible(true);
+				if (settingsModalOpen && !isEscapeMenuShowing()) {
+					setSettingsModalOpen(false);
+				}
 				if (ensureImagePool()) {
 					if (!heartbeatScheduled) {
 						heartbeatScheduled = true;
@@ -1160,18 +1555,17 @@
 			} else if (spectatorActive) {
 				spectatorActive = false;
 				setSettingsModalOpen(false);
-				setToggleButtonVisible(false);
+				setEscMenuButtonVisible(false);
 				resetAllHighlights();
 				log("Left spectator/replay mode; bridge polling paused.");
 			} else {
-				setToggleButtonVisible(false);
+				setEscMenuButtonVisible(false);
 			}
 		} catch (e) {}
 
 		$.Schedule(nextDelay, pollTick);
 	}
 
-	setToggleButtonVisible(false);
 	log("Loaded hdi_bridge.js (waiting for spectator/replay mode; default fade " + FADE_OUT_DURATION + ").");
 	$.Schedule(INERT_CHECK_INTERVAL_SEC, pollTick);
 })();
