@@ -51,7 +51,7 @@ jobs:
           python-version: "3.12"
 
       - name: Run Python unit tests
-        run: python3 -m unittest discover -s tools/tests
+        run: python3 -W error -m unittest discover -s tools/tests
 
   windows-build:
     name: Windows MSVC Build & Clippy

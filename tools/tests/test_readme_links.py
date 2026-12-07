@@ -1,4 +1,4 @@
-"""Automated verification tests for root README.md (HDI-014)."""
+"""Automated verification tests for root README.md."""
 
 from __future__ import annotations
 

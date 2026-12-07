@@ -5,16 +5,15 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Empirically calibrated default live SourceTV & replay visual sync offset (ms).
+/// Default visual sync offset (ms) for live SourceTV and replay playback.
 ///
-/// Locked at `0 ms` during `HDI-010` Scenario C live Watch-tab calibration (2026-12-05,
-/// Deadlock matches `149200598` and `149322083`): both the **Spectator** client and
-/// `LiveSourceTvAdapter` anchor on the same pause-accurate `#GameTime` clock while the
-/// 30s rolling ring buffer smooths 3-second CDN fragments ahead of client playback.
-/// Users can still override this via `--sync-offset-ms` or `hdi.toml`.
+/// Calibrated to `0 ms`: both the spectator client and `LiveSourceTvAdapter`
+/// anchor on the same pause-accurate `#GameTime` clock while the 30s rolling
+/// ring buffer smooths 3-second CDN fragments ahead of client playback.
+/// Override via `--sync-offset-ms` or `hdi.toml`.
 pub const DEFAULT_SYNC_OFFSET_MS: i64 = 0;
 
-/// Locked runtime configuration for `hdi-helper`.
+/// Runtime configuration for `hdi-helper`.
 ///
 /// Precedence order (lowest to highest):
 /// 1. [`Config::default`]
@@ -35,8 +34,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            min_damage: 1.0,
-            hold_ms: 650,
+            min_damage: crate::damage::DEFAULT_MIN_DAMAGE,
+            hold_ms: crate::bridge::DEFAULT_HOLD_MS,
             sync_offset_ms: DEFAULT_SYNC_OFFSET_MS,
             port: 18791,
             deadlock_dir: None,

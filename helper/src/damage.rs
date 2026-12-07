@@ -1,12 +1,7 @@
 //! Hero-vs-hero damage decoder and pause-accurate match clock.
 //!
-//! This module encapsulates all `haste` and `valveprotos` replay/broadcast
-//! parsing behind a deep interface emitting [`HeroDamageEvent`] records and
-//! discovered `(hero_id, team)` roster metadata.
-//!
-//! Both synchronous `.dem` replay parsing ([`haste::parser::Visitor`]) and
-//! asynchronous SourceTV broadcast streaming ([`haste::parser::AsyncVisitor`])
-//! are supported by [`DamageDecoder`].
+//! Encapsulates `haste` and `valveprotos` replay/broadcast parsing and emits
+//! [`HeroDamageEvent`] records along with discovered `(hero_id, team)` rosters.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -19,7 +14,7 @@ use haste::demostream::CmdHeader;
 use haste::entities::{DeltaHeader, Entity, fkey_from_path};
 use haste::fieldvalue::FieldValue;
 use haste::fxhash;
-use haste::parser::{AsyncVisitor, Context, ParseError, Parser, ParserError, Visitor};
+use haste::parser::{Context, ParseError, Parser, ParserError, Visitor};
 use prost::Message as _;
 use valveprotos::common::{CDemoClassInfo, CnetMsgTick, EDemoCommands, NetMessages};
 use valveprotos::deadlock::{CCitadelUserMessageDamage, CitadelUserMessageIds};
@@ -33,7 +28,7 @@ pub const TEAM_AMBER: u8 = 2;
 /// Team ID for Sapphire Flame (`m_iTeamNum == 3`).
 pub const TEAM_SAPPHIRE: u8 = 3;
 
-/// Default minimum **Hero Damage** threshold in HP + shield points.
+/// Default minimum hero damage threshold in HP + shield points.
 pub const DEFAULT_MIN_DAMAGE: f32 = 1.0;
 
 /// Default Deadlock build 6712+ tick interval (`1 / 64` seconds).
@@ -55,17 +50,7 @@ const GAME_PAUSED_HASH: u64 = fkey_from_path(&["m_pGameRules", "m_bGamePaused"])
 const PAUSE_START_TICK_HASH: u64 = fkey_from_path(&["m_pGameRules", "m_nPauseStartTick"]);
 const TOTAL_PAUSED_TICKS_HASH: u64 = fkey_from_path(&["m_pGameRules", "m_nTotalPausedTicks"]);
 
-/// A single qualifying **Hero Damage** event decoded from a Deadlock replay or
-/// SourceTV broadcast stream.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HeroDamageEvent {
-    /// Pause-accurate match clock (`#GameTime`) in seconds at the time of the **Hero Damage** event.
-    pub game_time_sec: f32,
-    /// Victim's spawned Hero ID (`CCitadelPlayerPawn.m_CCitadelHeroComponent.m_spawnedHero.m_nHeroID`).
-    pub victim_hero_id: u32,
-    /// Total effective damage dealt (`health_lost as f32 + damage_absorbed`).
-    pub damage_total: f32,
-}
+pub use crate::engine::HeroDamageEvent;
 
 /// Diagnostic counters collected while decoding a replay or broadcast stream.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +59,7 @@ pub struct DamageStats {
     pub total_damage_messages: u64,
     /// Protobuf decode errors encountered on class info, net tick, or damage messages.
     pub decode_errors: u64,
-    /// Total emitted qualifying **Hero Damage** events.
+    /// Total emitted qualifying hero damage events.
     pub qualifying_events: u64,
     /// Qualifying events with `health_lost > 0` and `damage_absorbed == 0.0`.
     pub hp_only_events: u64,
@@ -147,7 +132,7 @@ impl From<ParseError> for ParseDemoError {
     }
 }
 
-/// Tracked metadata for a live Source 2 entity needed for **Hero Damage** filtering.
+/// Tracked metadata for a live Source 2 entity needed for hero damage filtering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct EntityMetadata {
     serializer_name: String,
@@ -309,7 +294,7 @@ impl MatchClock {
 }
 
 /// Evaluates a single [`CCitadelUserMessageDamage`] against live entity metadata
-/// using the locked **Hero Damage** predicate.
+/// using the hero-vs-hero damage filter.
 ///
 /// A damage message qualifies if and only if:
 /// - Both `entindex_victim` and `entindex_attacker` resolve to tracked `CCitadelPlayerPawn` entities,
@@ -459,19 +444,19 @@ impl DamageDecoder {
         self.min_damage
     }
 
-    /// Returns a slice of all buffered qualifying **Hero Damage** events.
+    /// Returns a slice of all buffered qualifying hero damage events.
     #[must_use]
     pub fn events(&self) -> &[HeroDamageEvent] {
         &self.events
     }
 
-    /// Consumes the decoder and returns all collected qualifying **Hero Damage** events.
+    /// Consumes the decoder and returns all collected qualifying hero damage events.
     #[must_use]
     pub fn into_events(self) -> Vec<HeroDamageEvent> {
         self.events
     }
 
-    /// Drains and returns all currently buffered **Hero Damage** events.
+    /// Drains and returns all currently buffered hero damage events.
     ///
     /// Useful for incremental streaming adapters (e.g., live SourceTV fragments).
     pub fn drain_events(&mut self) -> Vec<HeroDamageEvent> {
@@ -736,56 +721,6 @@ impl Visitor for DamageDecoder {
 
     fn on_tick_end(&mut self, ctx: &Context) -> Result<(), Self::Error> {
         self.handle_tick_end(ctx)
-    }
-}
-
-impl AsyncVisitor for DamageDecoder {
-    type Error = DamageDecoderError;
-
-    fn should_track_entity(&self, serializer_name_hash: u64) -> bool {
-        serializer_name_hash == PLAYER_PAWN_HASH || serializer_name_hash == GAME_RULES_PROXY_HASH
-    }
-
-    fn set_collecting(&mut self, collecting: bool) {
-        self.collecting = collecting;
-    }
-
-    fn on_cmd(
-        &mut self,
-        ctx: &Context,
-        cmd_header: &CmdHeader,
-        data: &[u8],
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + Sync {
-        let res = self.handle_cmd(ctx, cmd_header, data);
-        async move { res }
-    }
-
-    fn on_entity(
-        &mut self,
-        ctx: &Context,
-        delta_header: DeltaHeader,
-        entity: &Entity,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + Sync {
-        let res = self.handle_entity(ctx, delta_header, entity);
-        async move { res }
-    }
-
-    fn on_packet(
-        &mut self,
-        ctx: &Context,
-        packet_type: u32,
-        data: &[u8],
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + Sync {
-        let res = self.handle_packet(ctx, packet_type, data);
-        async move { res }
-    }
-
-    fn on_tick_end(
-        &mut self,
-        ctx: &Context,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + Sync {
-        let res = self.handle_tick_end(ctx);
-        async move { res }
     }
 }
 
@@ -1551,7 +1486,7 @@ mod tests {
         }
         .encode_to_vec();
 
-        // 1. should_track_entity filters on both Visitor and AsyncVisitor
+        // 1. should_track_entity filters to player pawns and game rules proxy.
         let mut decoder = DamageDecoder::new(DEFAULT_MIN_DAMAGE);
         assert!(Visitor::should_track_entity(&decoder, PLAYER_PAWN_HASH));
         assert!(Visitor::should_track_entity(
@@ -1559,18 +1494,6 @@ mod tests {
             GAME_RULES_PROXY_HASH
         ));
         assert!(!Visitor::should_track_entity(
-            &decoder,
-            fxhash::hash_bytes(b"CNPC_Trooper")
-        ));
-        assert!(AsyncVisitor::should_track_entity(
-            &decoder,
-            PLAYER_PAWN_HASH
-        ));
-        assert!(AsyncVisitor::should_track_entity(
-            &decoder,
-            GAME_RULES_PROXY_HASH
-        ));
-        assert!(!AsyncVisitor::should_track_entity(
             &decoder,
             fxhash::hash_bytes(b"CNPC_Trooper")
         ));
@@ -1595,8 +1518,8 @@ mod tests {
         assert_eq!(decoder.stats().total_damage_messages, 0);
         assert_eq!(decoder.stats().decode_errors, 0);
 
-        // Re-enabling collecting via AsyncVisitor resumes damage event recording.
-        AsyncVisitor::set_collecting(&mut decoder, true);
+        // Re-enabling collecting resumes damage event recording.
+        Visitor::set_collecting(&mut decoder, true);
         decoder.process_packet(
             CitadelUserMessageIds::KEUserMsgDamage as u32,
             &valid_damage_bytes,
@@ -1615,7 +1538,6 @@ mod tests {
         roster_decoder.record_entity(1, EntityMetadata::player_pawn(TEAM_AMBER, 1));
         roster_decoder.record_entity(3, EntityMetadata::player_pawn(TEAM_SAPPHIRE, 19));
         Visitor::set_collecting(&mut roster_decoder, true);
-        AsyncVisitor::set_collecting(&mut roster_decoder, true);
         roster_decoder.process_packet(
             CitadelUserMessageIds::KEUserMsgDamage as u32,
             &valid_damage_bytes,

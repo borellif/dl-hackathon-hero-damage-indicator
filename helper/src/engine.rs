@@ -1,9 +1,7 @@
-//! Pure, I/O-free **Highlight Engine** state machine.
+//! Pure, I/O-free highlight state machine.
 //!
-//! Translates incoming **Hero Damage** events and Panorama `/heartbeat`
-//! clock/roster/death snapshots into the 12-slot **Portrait Highlight** active
-//! bitmask (`0..12`), enforcing all timing and edge-case rules without any
-//! HTTP, filesystem, threading, wall-clock syscalls, or `haste` dependencies.
+//! Translates incoming hero damage events and Panorama `/heartbeat` snapshots
+//! into the 12-slot portrait highlight active bitmask (`0..12`).
 
 use std::collections::BTreeMap;
 
@@ -29,10 +27,9 @@ const FORWARD_SEEK_JITTER_MS: i64 = 2_000;
 /// integer-second heartbeat quantization without masking real scrubs).
 const FORWARD_SEEK_MAX_RATE: i64 = 2;
 
-/// Canonical qualifying **Hero Damage** event consumed by [`HighlightEngine`].
+/// Qualifying hero damage event consumed by [`HighlightEngine`].
 ///
-/// Emitted by the Damage Decoder (`damage.rs`) and Match Source adapters
-/// (`source/`).
+/// Emitted by [`crate::damage::DamageDecoder`] and [`crate::source::MatchSource`] adapters.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HeroDamageEvent {
     /// Pause-accurate match timestamp in seconds (`#GameTime` scale).
@@ -59,7 +56,7 @@ pub struct HeartbeatSnapshot {
 /// Result returned by [`HighlightEngine::apply_heartbeat`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeartbeatOutcome {
-    /// Active 12-slot **Portrait Highlight** bitmask (`0..=0x0FFF`) at `snapshot.wall_time_ms`.
+    /// Active 12-slot highlight bitmask (`0..=0x0FFF`) at `snapshot.wall_time_ms`.
     pub active_mask: u16,
     /// `true` when this heartbeat triggered a replay seek reset (forward or backward jump).
     pub seek_detected: bool,
@@ -166,7 +163,7 @@ struct PendingEvent {
     damage_total: f32,
 }
 
-/// Pure, deterministic state machine computing the 12-slot **Portrait Highlight** bitmask.
+/// Pure, deterministic state machine computing the 12-slot portrait highlight bitmask.
 ///
 /// # Clock & `sync_offset_ms` Convention
 ///
@@ -233,13 +230,13 @@ impl HighlightEngine {
         self.hold_ms = hold_ms;
     }
 
-    /// Returns the current live minimum **Hero Damage** threshold in HP + shield points.
+    /// Returns the current live minimum hero damage threshold in HP + shield points.
     #[must_use]
     pub const fn min_damage(&self) -> f32 {
         self.min_damage
     }
 
-    /// Updates the live minimum **Hero Damage** threshold without resetting
+    /// Updates the live minimum hero damage threshold without resetting
     /// buffered events or requiring a helper restart. Non-finite or negative
     /// values are ignored.
     pub fn set_min_damage(&mut self, min_damage: f32) {

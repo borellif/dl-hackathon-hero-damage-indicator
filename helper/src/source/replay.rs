@@ -1,6 +1,6 @@
 //! Local `.dem` replay adapter and fast opening-snapshot roster scanner.
 //!
-//! Operates **100% offline** with zero outbound network calls:
+//! Operates offline with no outbound network calls:
 //! - [`ReplayFileAdapter`] pre-indexes a local `.dem` replay via [`DamageDecoder`]
 //!   into a sorted `Vec<(f32, HeroDamageEvent)>` keyed by pause-accurate
 //!   `game_time_sec` and serves O(log n) binary-search window queries across
@@ -12,13 +12,13 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, Read, Seek};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::damage::{DamageDecoder, DamageStats, ParseDemoError, TEAM_AMBER, TEAM_SAPPHIRE};
 use crate::engine::{HeroDamageEvent, SLOT_COUNT};
-use crate::source::{MatchSource, SourceKind, SourceMetadata, SourceStatus, from_decoded_event};
+use crate::source::{MatchSource, SourceKind, SourceMetadata, SourceStatus};
 
 /// Standard number of spawned Heroes expected in a 6v6 Deadlock replay opening snapshot.
 pub const DEFAULT_REPLAY_ROSTER_SIZE: usize = SLOT_COUNT;
@@ -41,7 +41,7 @@ pub struct ReplayCandidate {
 
 /// Offline `.dem` replay adapter implementing [`MatchSource`].
 ///
-/// Stores all qualifying **Hero Damage** events in a `game_time_sec`-sorted
+/// Stores qualifying hero damage events in a `game_time_sec`-sorted
 /// timeline for stateless O(log n) window queries that work identically across
 /// normal playback, `demo_timescale`, pauses, and forward/backward seeks.
 #[derive(Debug, Clone)]
@@ -65,11 +65,7 @@ impl ReplayFileAdapter {
             .map_or_else(|| path_ref.display().to_string(), str::to_owned);
         let roster = decoder.roster();
         let stats = decoder.stats();
-        let events = decoder
-            .into_events()
-            .into_iter()
-            .map(from_decoded_event)
-            .collect();
+        let events = decoder.into_events();
 
         Ok(Self::from_events(
             label,
@@ -78,24 +74,6 @@ impl ReplayFileAdapter {
             events,
             stats,
         ))
-    }
-
-    /// Pre-indexes a seekable `.dem` replay reader completely offline.
-    pub fn from_reader<R: Read + Seek>(
-        reader: R,
-        label: impl Into<String>,
-        min_damage: f32,
-    ) -> Result<Self, ParseDemoError> {
-        let decoder = DamageDecoder::parse_demo_reader(reader, min_damage)?;
-        let roster = decoder.roster();
-        let stats = decoder.stats();
-        let events = decoder
-            .into_events()
-            .into_iter()
-            .map(from_decoded_event)
-            .collect();
-
-        Ok(Self::from_events(label, None, roster, events, stats))
     }
 
     /// Constructs a [`ReplayFileAdapter`] directly from pre-decoded events,
@@ -131,13 +109,13 @@ impl ReplayFileAdapter {
         &self.timeline
     }
 
-    /// Returns the total number of indexed **Hero Damage** events.
+    /// Returns the total number of indexed hero damage events.
     #[must_use]
     pub fn len(&self) -> usize {
         self.timeline.len()
     }
 
-    /// Returns `true` if no qualifying **Hero Damage** events were indexed.
+    /// Returns `true` if no qualifying hero damage events were indexed.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.timeline.is_empty()

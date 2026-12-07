@@ -1,9 +1,8 @@
 /*
- * Hero Damage Portrait Indicator — Spectator-Only Escape Menu Settings (HDI-015)
+ * Hero Damage Portrait Indicator — Spectator-Only Escape Menu Settings
  *
- * Injected dynamically into Deadlock's Escape Menu (below Player Feedback,
- * above Settings) strictly while in Spectator / replay mode.
- * Zero active-play HUD overrides and zero on-screen clutter during spectating.
+ * Injected into Deadlock's Escape Menu while in Spectator, replay, Hideout,
+ * or Hero Testing mode. Leaves active match HUD untouched.
  */
 
 .HdiSettingsHost

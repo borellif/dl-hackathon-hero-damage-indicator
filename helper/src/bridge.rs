@@ -1,20 +1,18 @@
 //! Localhost HTTP bridge server for Deadlock Panorama UI (`127.0.0.1` only).
 //!
-//! Deadlock's Panorama runtime removed `$.AsyncWebRequest`, so the **In-Game Mod**
+//! Deadlock's Panorama runtime removed `$.AsyncWebRequest`, so the mod
 //! communicates with `hdi-helper` over plain HTTP using hidden `<Image>` panels
 //! (`Image.SetImage` + `ImageLoaded`) against `http://127.0.0.1:<port>`:
 //!
 //! - **Uplink (`GET /heartbeat?clock=<#GameTime>&slots=<n>&heroes=<csv>&dead=<mask>&t=<seq>`)**:
 //!   Updates the latest parsed [`Heartbeat`] in [`BridgeState`] and returns
-//!   `200 OK` with a valid 1×1 transparent PNG and `Cache-Control: no-store`.
+//!   `200 OK` with a 1×1 transparent PNG and `Cache-Control: no-store`.
 //! - **Downlink (`GET /slot/{0..11}?t=<seq>`)**:
 //!   Performs a lock-free atomic read of the 12-slot active bitmask and returns
-//!   `200 OK` (1×1 transparent PNG, `Cache-Control: no-store`) when active, or
-//!   `404 Not Found` (`Cache-Control: no-store`, empty body) when inactive.
+//!   `200 OK` (1×1 transparent PNG) when active, or `404 Not Found` when inactive.
 //! - **Settings (`GET /settings?color=...&alpha=...&hold_ms=...&fade_ms=...&reset=1&t=<seq>`)**:
-//!   Validates and clamps live in-game **Spectator** mod settings, updates
-//!   [`BridgeState`] (which propagates `hold_ms` live into `HighlightEngine`),
-//!   and returns `200 OK` (1×1 transparent PNG, `Cache-Control: no-store`).
+//!   Validates and clamps live in-game spectator settings, updates
+//!   [`BridgeState`], and returns `200 OK` (1×1 transparent PNG).
 //!
 //! The server hardcodes [`Ipv4Addr::LOCALHOST`] (`127.0.0.1`) so it can never
 //! bind `0.0.0.0`, `::`, or any external network interface.
@@ -29,28 +27,27 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// Number of top-bar Hero portrait slots in a Deadlock match (6 per team).
-pub const SLOT_COUNT: usize = 12;
+use crate::engine::{ALL_SLOTS_MASK, SLOT_COUNT};
 
-/// Bitmask covering all 12 valid Hero portrait slots (`0x0FFF`).
-pub const SLOT_MASK_ALL: u16 = (1 << SLOT_COUNT) - 1;
+/// Bitmask covering all 12 valid hero portrait slots (`0x0FFF`).
+pub const SLOT_MASK_ALL: u16 = ALL_SLOTS_MASK;
 
-/// Default **Portrait Highlight** hex color (`#FF5A00` flame-orange).
+/// Default highlight hex color (`#FF5A00` flame-orange).
 pub const DEFAULT_HIGHLIGHT_COLOR: &str = "#FF5A00";
 
-/// Default **Portrait Highlight** opacity percentage (`100%`).
+/// Default highlight opacity percentage (`100%`).
 pub const DEFAULT_HIGHLIGHT_ALPHA: u8 = 100;
 
-/// Default **Portrait Highlight** live hold duration in milliseconds (`650 ms`).
+/// Default highlight hold duration in milliseconds (`650 ms`).
 pub const DEFAULT_HOLD_MS: u64 = 650;
 
-/// Default **Portrait Highlight** fade-out animation duration in milliseconds (`350 ms`).
+/// Default highlight fade-out duration in milliseconds (`350 ms`).
 pub const DEFAULT_FADE_MS: u64 = 350;
 
-/// Minimum allowed live hold duration from in-game settings (`100 ms`).
+/// Minimum allowed hold duration from in-game settings (`100 ms`).
 pub const MIN_HOLD_MS: u64 = 100;
 
-/// Maximum allowed live hold duration from in-game settings (`3000 ms`).
+/// Maximum allowed hold duration from in-game settings (`3000 ms`).
 pub const MAX_HOLD_MS: u64 = 3_000;
 
 /// Minimum allowed fade-out duration from in-game settings (`0 ms`).
@@ -59,13 +56,13 @@ pub const MIN_FADE_MS: u64 = 0;
 /// Maximum allowed fade-out duration from in-game settings (`1500 ms`).
 pub const MAX_FADE_MS: u64 = 1_500;
 
-/// Default minimum **Hero Damage** threshold in HP + shield points (`1 HP`).
+/// Default minimum hero damage threshold in HP + shield points (`1 HP`).
 pub const DEFAULT_MIN_DAMAGE_THRESHOLD: u32 = 1;
 
-/// Minimum allowed **Hero Damage** threshold from in-game settings (`1 HP`).
+/// Minimum allowed hero damage threshold from in-game settings (`1 HP`).
 pub const MIN_DAMAGE_THRESHOLD: u32 = 1;
 
-/// Maximum allowed **Hero Damage** threshold from in-game settings (`100 HP`).
+/// Maximum allowed hero damage threshold from in-game settings (`100 HP`).
 pub const MAX_DAMAGE_THRESHOLD: u32 = 100;
 
 /// Valid 1×1 transparent RGBA PNG payload (68 bytes, verified chunk CRC-32s).
@@ -106,42 +103,27 @@ Connection: keep-alive\r\n\
 
 const _: () = assert!(TRANSPARENT_1X1_PNG.len() == 68);
 
-const fn build_ok_png_response() -> [u8; OK_PNG_HEADERS.len() + TRANSPARENT_1X1_PNG.len()] {
-    let mut out = [0u8; OK_PNG_HEADERS.len() + TRANSPARENT_1X1_PNG.len()];
+const fn concat_bytes<const N: usize>(a: &[u8], b: &[u8]) -> [u8; N] {
+    assert!(a.len() + b.len() == N);
+    let mut out = [0u8; N];
     let mut i = 0;
-    while i < OK_PNG_HEADERS.len() {
-        out[i] = OK_PNG_HEADERS[i];
+    while i < a.len() {
+        out[i] = a[i];
         i += 1;
     }
     let mut j = 0;
-    while j < TRANSPARENT_1X1_PNG.len() {
-        out[OK_PNG_HEADERS.len() + j] = TRANSPARENT_1X1_PNG[j];
-        j += 1;
-    }
-    out
-}
-
-const fn build_ok_png_keepalive_response()
--> [u8; OK_PNG_KEEPALIVE_HEADERS.len() + TRANSPARENT_1X1_PNG.len()] {
-    let mut out = [0u8; OK_PNG_KEEPALIVE_HEADERS.len() + TRANSPARENT_1X1_PNG.len()];
-    let mut i = 0;
-    while i < OK_PNG_KEEPALIVE_HEADERS.len() {
-        out[i] = OK_PNG_KEEPALIVE_HEADERS[i];
-        i += 1;
-    }
-    let mut j = 0;
-    while j < TRANSPARENT_1X1_PNG.len() {
-        out[OK_PNG_KEEPALIVE_HEADERS.len() + j] = TRANSPARENT_1X1_PNG[j];
+    while j < b.len() {
+        out[a.len() + j] = b[j];
         j += 1;
     }
     out
 }
 
 const OK_PNG_RESPONSE: [u8; OK_PNG_HEADERS.len() + TRANSPARENT_1X1_PNG.len()] =
-    build_ok_png_response();
+    concat_bytes(OK_PNG_HEADERS, TRANSPARENT_1X1_PNG);
 
 const OK_PNG_KEEPALIVE_RESPONSE: [u8; OK_PNG_KEEPALIVE_HEADERS.len() + TRANSPARENT_1X1_PNG.len()] =
-    build_ok_png_keepalive_response();
+    concat_bytes(OK_PNG_KEEPALIVE_HEADERS, TRANSPARENT_1X1_PNG);
 
 const NOT_FOUND_RESPONSE: &[u8] = b"HTTP/1.1 404 Not Found\r\n\
 Content-Length: 0\r\n\
@@ -187,7 +169,7 @@ pub struct Heartbeat {
     pub received_at: Instant,
 }
 
-/// Visual geometry for top-bar **Portrait Highlight** overlays.
+/// Visual geometry for top-bar highlight overlays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HighlightShape {
     /// Crisp 3px circular border + subtle translucent fill around `#HeroImageArea`.
@@ -221,7 +203,7 @@ impl HighlightShape {
     }
 }
 
-/// Validated in-game **Spectator** mod highlight settings synchronized over `GET /settings`.
+/// Validated in-game spectator mod highlight settings synchronized over `GET /settings`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HighlightSettings {
     /// Uppercase 6-digit hex color (`#RRGGBB`, default `"#FF5A00"`).
@@ -234,7 +216,7 @@ pub struct HighlightSettings {
     pub fade_ms: u64,
     /// Visual indicator shape (`Wedge` or `Circle`, default `Wedge`).
     pub shape: HighlightShape,
-    /// Minimum **Hero Damage** threshold in HP + shield points (`1..=100`, default `1`).
+    /// Minimum hero damage threshold in HP + shield points (`1..=100`, default `1`).
     pub min_damage: u32,
 }
 
@@ -289,6 +271,44 @@ min_damage = {}\n",
         )
     }
 
+    fn apply_field(&mut self, key: &str, val: &str) {
+        match key {
+            "color" => {
+                if let Some(normalized) = normalize_hex_color(val) {
+                    self.color = normalized;
+                }
+            }
+            "alpha" => {
+                if let Ok(parsed) = val.parse::<i64>() {
+                    self.alpha = parsed.clamp(0, 100) as u8;
+                }
+            }
+            "hold_ms" => {
+                if let Ok(parsed) = val.parse::<i64>() {
+                    self.hold_ms = parsed.clamp(MIN_HOLD_MS as i64, MAX_HOLD_MS as i64) as u64;
+                }
+            }
+            "fade_ms" => {
+                if let Ok(parsed) = val.parse::<i64>() {
+                    self.fade_ms = parsed.clamp(MIN_FADE_MS as i64, MAX_FADE_MS as i64) as u64;
+                }
+            }
+            "shape" => {
+                if let Some(shape) = HighlightShape::parse(val) {
+                    self.shape = shape;
+                }
+            }
+            "min_damage" => {
+                if let Ok(parsed) = val.parse::<i64>() {
+                    self.min_damage = parsed
+                        .clamp(MIN_DAMAGE_THRESHOLD as i64, MAX_DAMAGE_THRESHOLD as i64)
+                        as u32;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Parses a flat local `hdi_settings.toml` string, falling back to defaults for
     /// any missing or invalid fields.
     #[must_use]
@@ -312,43 +332,7 @@ min_damage = {}\n",
             } else {
                 raw_val_trimmed.split('#').next().unwrap_or("").trim()
             };
-            match key {
-                "color" => {
-                    if let Some(normalized) = normalize_hex_color(val) {
-                        settings.color = normalized;
-                    }
-                }
-                "alpha" => {
-                    if let Ok(parsed) = val.parse::<i64>() {
-                        settings.alpha = parsed.clamp(0, 100) as u8;
-                    }
-                }
-                "hold_ms" => {
-                    if let Ok(parsed) = val.parse::<i64>() {
-                        settings.hold_ms =
-                            parsed.clamp(MIN_HOLD_MS as i64, MAX_HOLD_MS as i64) as u64;
-                    }
-                }
-                "fade_ms" => {
-                    if let Ok(parsed) = val.parse::<i64>() {
-                        settings.fade_ms =
-                            parsed.clamp(MIN_FADE_MS as i64, MAX_FADE_MS as i64) as u64;
-                    }
-                }
-                "shape" => {
-                    if let Some(shape) = HighlightShape::parse(val) {
-                        settings.shape = shape;
-                    }
-                }
-                "min_damage" => {
-                    if let Ok(parsed) = val.parse::<i64>() {
-                        settings.min_damage = parsed
-                            .clamp(MIN_DAMAGE_THRESHOLD as i64, MAX_DAMAGE_THRESHOLD as i64)
-                            as u32;
-                    }
-                }
-                _ => {}
-            }
+            settings.apply_field(key, val);
         }
         settings.sanitized()
     }
@@ -1241,42 +1225,7 @@ fn apply_settings_query(query: &str, current: &HighlightSettings) -> HighlightSe
         }
         let (key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
         let decoded = percent_decode(raw_value);
-        let trimmed = decoded.trim();
-        match key {
-            "color" => {
-                if let Some(normalized) = normalize_hex_color(trimmed) {
-                    next.color = normalized;
-                }
-            }
-            "alpha" => {
-                if let Ok(parsed) = trimmed.parse::<i64>() {
-                    next.alpha = parsed.clamp(0, 100) as u8;
-                }
-            }
-            "hold_ms" => {
-                if let Ok(parsed) = trimmed.parse::<i64>() {
-                    next.hold_ms = parsed.clamp(MIN_HOLD_MS as i64, MAX_HOLD_MS as i64) as u64;
-                }
-            }
-            "fade_ms" => {
-                if let Ok(parsed) = trimmed.parse::<i64>() {
-                    next.fade_ms = parsed.clamp(MIN_FADE_MS as i64, MAX_FADE_MS as i64) as u64;
-                }
-            }
-            "shape" => {
-                if let Some(shape) = HighlightShape::parse(trimmed) {
-                    next.shape = shape;
-                }
-            }
-            "min_damage" => {
-                if let Ok(parsed) = trimmed.parse::<i64>() {
-                    next.min_damage = parsed
-                        .clamp(MIN_DAMAGE_THRESHOLD as i64, MAX_DAMAGE_THRESHOLD as i64)
-                        as u32;
-                }
-            }
-            _ => {}
-        }
+        next.apply_field(key, decoded.trim());
     }
 
     next.sanitized()

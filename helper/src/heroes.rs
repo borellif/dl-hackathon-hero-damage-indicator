@@ -1,9 +1,9 @@
-//! Multi-locale Deadlock **Hero Resolver** (`m_nHeroID` <-> displayed Hero name).
+//! Multi-locale Deadlock hero resolver (`m_nHeroID` <-> displayed hero name).
 //!
-//! Deadlock's Panorama top-bar streams the live left-to-right 12-Hero roster via
-//! `/heartbeat?heroes=...` in whichever client language the **Spectator** or
-//! **Caster** uses, while `haste` damage events identify victims by numeric
-//! `m_nHeroID`. This module bridges the two completely offline:
+//! Deadlock's Panorama top bar streams the 12-hero roster via
+//! `/heartbeat?heroes=...` in the client's display language, while `haste`
+//! damage events identify victims by numeric `m_nHeroID`. This module bridges
+//! the two offline:
 //!
 //! - Seeds a built-in canonical `m_nHeroID` <-> internal `hero_*` key <-> English
 //!   display-name table covering Deadlock's playable roster (including build `6895`
@@ -22,7 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Number of top-bar portrait slots tracked for a standard 6v6 Deadlock match.
-pub const ROSTER_SLOTS: usize = 12;
+pub const ROSTER_SLOTS: usize = crate::engine::SLOT_COUNT;
 
 const LOCALIZATION_SUBPATH: [&str; 5] = [
     "game",
