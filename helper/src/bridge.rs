@@ -59,6 +59,15 @@ pub const MIN_FADE_MS: u64 = 0;
 /// Maximum allowed fade-out duration from in-game settings (`1500 ms`).
 pub const MAX_FADE_MS: u64 = 1_500;
 
+/// Default minimum **Hero Damage** threshold in HP + shield points (`1 HP`).
+pub const DEFAULT_MIN_DAMAGE_THRESHOLD: u32 = 1;
+
+/// Minimum allowed **Hero Damage** threshold from in-game settings (`1 HP`).
+pub const MIN_DAMAGE_THRESHOLD: u32 = 1;
+
+/// Maximum allowed **Hero Damage** threshold from in-game settings (`100 HP`).
+pub const MAX_DAMAGE_THRESHOLD: u32 = 100;
+
 /// Valid 1×1 transparent RGBA PNG payload (68 bytes, verified chunk CRC-32s).
 pub const TRANSPARENT_1X1_PNG: &[u8] = &[
     // PNG signature
@@ -225,6 +234,8 @@ pub struct HighlightSettings {
     pub fade_ms: u64,
     /// Visual indicator shape (`Wedge` or `Circle`, default `Wedge`).
     pub shape: HighlightShape,
+    /// Minimum **Hero Damage** threshold in HP + shield points (`1..=100`, default `1`).
+    pub min_damage: u32,
 }
 
 impl Default for HighlightSettings {
@@ -235,6 +246,7 @@ impl Default for HighlightSettings {
             hold_ms: DEFAULT_HOLD_MS,
             fade_ms: DEFAULT_FADE_MS,
             shape: HighlightShape::default(),
+            min_damage: DEFAULT_MIN_DAMAGE_THRESHOLD,
         }
     }
 }
@@ -250,6 +262,9 @@ impl HighlightSettings {
             hold_ms: self.hold_ms.clamp(MIN_HOLD_MS, MAX_HOLD_MS),
             fade_ms: self.fade_ms.clamp(MIN_FADE_MS, MAX_FADE_MS),
             shape: self.shape,
+            min_damage: self
+                .min_damage
+                .clamp(MIN_DAMAGE_THRESHOLD, MAX_DAMAGE_THRESHOLD),
         }
     }
 
@@ -263,12 +278,14 @@ color = \"{}\"\n\
 alpha = {}\n\
 hold_ms = {}\n\
 fade_ms = {}\n\
-shape = \"{}\"\n",
+shape = \"{}\"\n\
+min_damage = {}\n",
             clean.color,
             clean.alpha,
             clean.hold_ms,
             clean.fade_ms,
-            clean.shape.as_str()
+            clean.shape.as_str(),
+            clean.min_damage
         )
     }
 
@@ -321,6 +338,13 @@ shape = \"{}\"\n",
                 "shape" => {
                     if let Some(shape) = HighlightShape::parse(val) {
                         settings.shape = shape;
+                    }
+                }
+                "min_damage" => {
+                    if let Ok(parsed) = val.parse::<i64>() {
+                        settings.min_damage = parsed
+                            .clamp(MIN_DAMAGE_THRESHOLD as i64, MAX_DAMAGE_THRESHOLD as i64)
+                            as u32;
                     }
                 }
                 _ => {}
@@ -1158,6 +1182,13 @@ fn route_request(request_head: &str, state: &BridgeState) -> RouteOutcome {
         return RouteOutcome::DynamicPng(png);
     }
 
+    if path == "/settings/filter" {
+        let s = state.settings();
+        let min_dmg_dim = (s.min_damage + 1) * 2;
+        let png = encode_transparent_1bit_png(min_dmg_dim, 2);
+        return RouteOutcome::DynamicPng(png);
+    }
+
     if let Some(slot_index) = parse_slot_index(path) {
         if state.is_slot_active(slot_index) {
             state.slot_200_count.fetch_add(1, Ordering::Relaxed);
@@ -1235,6 +1266,13 @@ fn apply_settings_query(query: &str, current: &HighlightSettings) -> HighlightSe
             "shape" => {
                 if let Some(shape) = HighlightShape::parse(trimmed) {
                     next.shape = shape;
+                }
+            }
+            "min_damage" => {
+                if let Ok(parsed) = trimmed.parse::<i64>() {
+                    next.min_damage = parsed
+                        .clamp(MIN_DAMAGE_THRESHOLD as i64, MAX_DAMAGE_THRESHOLD as i64)
+                        as u32;
                 }
             }
             _ => {}
@@ -1878,10 +1916,10 @@ mod tests {
         let server = BridgeServer::bind(0, Arc::clone(&state)).expect("bind loopback");
         let addr = server.local_addr();
 
-        // Valid update with URL-encoded '#' color, opacity, hold_ms, fade_ms, and wedge shape.
+        // Valid update with URL-encoded '#' color, opacity, hold_ms, fade_ms, wedge shape, and min_damage.
         let resp = send_raw_request(
             addr,
-            b"GET /settings?color=%2300e5ff&alpha=75&hold_ms=1200&fade_ms=500&shape=wedge&t=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            b"GET /settings?color=%2300e5ff&alpha=75&hold_ms=1200&fade_ms=500&shape=wedge&min_damage=25&t=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
         );
         assert_eq!(resp.status_code(), 200);
         assert_eq!(resp.body, TRANSPARENT_1X1_PNG);
@@ -1894,13 +1932,14 @@ mod tests {
                 hold_ms: 1200,
                 fade_ms: 500,
                 shape: HighlightShape::Wedge,
+                min_damage: 25,
             }
         );
 
         // Out-of-range values clamp cleanly; invalid color and shape preserve previous values.
         let resp2 = send_raw_request(
             addr,
-            b"GET /settings?color=nothex&alpha=250&hold_ms=99999&fade_ms=-20&shape=triangle&t=2 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            b"GET /settings?color=nothex&alpha=250&hold_ms=99999&fade_ms=-20&shape=triangle&min_damage=999&t=2 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
         );
         assert_eq!(resp2.status_code(), 200);
         assert_eq!(state.settings_version(), 2);
@@ -1912,13 +1951,14 @@ mod tests {
                 hold_ms: MAX_HOLD_MS,
                 fade_ms: MIN_FADE_MS,
                 shape: HighlightShape::Wedge,
+                min_damage: MAX_DAMAGE_THRESHOLD,
             }
         );
 
-        // Lower bound clamping on hold_ms & alpha, plus explicit circle shape.
+        // Lower bound clamping on hold_ms, alpha, & min_damage, plus explicit circle shape.
         let resp3 = send_raw_request(
             addr,
-            b"GET /settings?color=22aa44&alpha=-5&hold_ms=10&fade_ms=9999&shape=circle&t=3 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            b"GET /settings?color=22aa44&alpha=-5&hold_ms=10&fade_ms=9999&shape=circle&min_damage=0&t=3 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
         );
         assert_eq!(resp3.status_code(), 200);
         assert_eq!(
@@ -1929,10 +1969,11 @@ mod tests {
                 hold_ms: MIN_HOLD_MS,
                 fade_ms: MAX_FADE_MS,
                 shape: HighlightShape::Circle,
+                min_damage: MIN_DAMAGE_THRESHOLD,
             }
         );
 
-        // reset=1 restores exact production defaults (#FF5A00, 100%, 650ms, 350ms, Wedge).
+        // reset=1 restores exact production defaults (#FF5A00, 100%, 650ms, 350ms, Wedge, 1 HP).
         let resp_reset = send_raw_request(
             addr,
             b"GET /settings?reset=1&t=4 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
@@ -1944,6 +1985,7 @@ mod tests {
         assert_eq!(state.settings().hold_ms, 650);
         assert_eq!(state.settings().fade_ms, 350);
         assert_eq!(state.settings().shape, HighlightShape::Wedge);
+        assert_eq!(state.settings().min_damage, 1);
 
         server.shutdown();
     }
@@ -1956,6 +1998,7 @@ mod tests {
             hold_ms: 950,
             fade_ms: 450,
             shape: HighlightShape::Circle,
+            min_damage: 35,
         };
         let toml = custom.to_toml_string();
         let parsed = HighlightSettings::from_toml_str(&toml);
@@ -1967,17 +2010,18 @@ mod tests {
                 hold_ms: 950,
                 fade_ms: 450,
                 shape: HighlightShape::Circle,
+                min_damage: 35,
             }
         );
 
-        let malformed =
-            "color = \"bad\"\nalpha = 999\nhold_ms = 5\nfade_ms = 9999\nshape = \"hexagon\"\n";
+        let malformed = "color = \"bad\"\nalpha = 999\nhold_ms = 5\nfade_ms = 9999\nshape = \"hexagon\"\nmin_damage = 500\n";
         let sanitized = HighlightSettings::from_toml_str(malformed);
         assert_eq!(sanitized.color, DEFAULT_HIGHLIGHT_COLOR);
         assert_eq!(sanitized.alpha, 100);
         assert_eq!(sanitized.hold_ms, MIN_HOLD_MS);
         assert_eq!(sanitized.fade_ms, MAX_FADE_MS);
         assert_eq!(sanitized.shape, HighlightShape::Wedge);
+        assert_eq!(sanitized.min_damage, MAX_DAMAGE_THRESHOLD);
     }
 
     #[test]
@@ -1988,6 +2032,7 @@ mod tests {
             hold_ms: 1_250,
             fade_ms: 450,
             shape: HighlightShape::Wedge,
+            min_damage: 45,
         };
         let state = Arc::new(BridgeState::with_settings(persisted));
         let server = BridgeServer::bind(0, Arc::clone(&state)).expect("bind loopback");
@@ -2029,6 +2074,13 @@ mod tests {
         );
         assert_eq!(timing.status_code(), 200);
         assert_eq!(parse_png_dims(&timing.body), ((125 + 1) * 2, (45 + 1) * 2));
+
+        let filter = send_raw_request(
+            addr,
+            b"GET /settings/filter?t=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(filter.status_code(), 200);
+        assert_eq!(parse_png_dims(&filter.body), ((45 + 1) * 2, 2));
 
         server.shutdown();
     }

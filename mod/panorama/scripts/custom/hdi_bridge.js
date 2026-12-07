@@ -18,6 +18,7 @@
 	const DEFAULT_HOLD_MS = 650;
 	const DEFAULT_FADE_MS = 350;
 	const DEFAULT_SHAPE = "wedge";
+	const DEFAULT_MIN_DAMAGE = 1;
 	const DEFAULT_HUE = 21.176;
 	const DEFAULT_SAT = 1.0;
 	const DEFAULT_VAL = 1.0;
@@ -30,6 +31,8 @@
 	const MAX_HOLD_MS = 3000;
 	const MIN_FADE_MS = 0;
 	const MAX_FADE_MS = 1500;
+	const MIN_DAMAGE_THRESHOLD = 1;
+	const MAX_DAMAGE_THRESHOLD = 100;
 
 	const FADE_OUT_DURATION = "0.35s";
 	const SOULS_ARM_DELAY_SEC = 0.03;
@@ -54,6 +57,7 @@
 		holdMs: DEFAULT_HOLD_MS,
 		fadeMs: DEFAULT_FADE_MS,
 		shape: DEFAULT_SHAPE,
+		minDamage: DEFAULT_MIN_DAMAGE,
 	};
 
 	let spectatorActive = false;
@@ -73,6 +77,7 @@
 	let syncRgImg = null;
 	let syncBaImg = null;
 	let syncTimingImg = null;
+	let syncFilterImg = null;
 	const hydratedParts = {
 		r: null,
 		g: null,
@@ -81,6 +86,7 @@
 		shape: null,
 		holdMs: null,
 		fadeMs: null,
+		minDamage: null,
 	};
 
 	let settingsUiInitialized = false;
@@ -107,12 +113,14 @@
 	let alphaReadoutLabel = null;
 	let holdReadoutLabel = null;
 	let fadeReadoutLabel = null;
+	let minDamageReadoutLabel = null;
 
 	const wheelNodes = [];
 	const valueSegments = [];
 	const alphaSegments = [];
 	const holdSegments = [];
 	const fadeSegments = [];
+	const minDamageSegments = [];
 
 	const slotImages = new Array(SLOT_COUNT).fill(null);
 	const cachedCards = new Array(SLOT_COUNT).fill(null);
@@ -454,7 +462,8 @@
 			hydratedParts.b === null ||
 			hydratedParts.alpha === null ||
 			hydratedParts.holdMs === null ||
-			hydratedParts.fadeMs === null
+			hydratedParts.fadeMs === null ||
+			hydratedParts.minDamage === null
 		) {
 			return;
 		}
@@ -473,6 +482,11 @@
 		settings.shape = hydratedParts.shape === "wedge" ? "wedge" : "circle";
 		settings.holdMs = clamp(hydratedParts.holdMs, MIN_HOLD_MS, MAX_HOLD_MS);
 		settings.fadeMs = clamp(hydratedParts.fadeMs, MIN_FADE_MS, MAX_FADE_MS);
+		settings.minDamage = clamp(
+			Math.round(hydratedParts.minDamage),
+			MIN_DAMAGE_THRESHOLD,
+			MAX_DAMAGE_THRESHOLD
+		);
 
 		applySettingsToAllCachedPanels();
 		updateSettingsUiVisuals();
@@ -487,7 +501,9 @@
 				settings.fadeMs +
 				"ms fade, " +
 				settings.shape +
-				")."
+				", " +
+				settings.minDamage +
+				"HP min)."
 		);
 	}
 
@@ -503,7 +519,12 @@
 		if (!ensureImagePool()) {
 			return;
 		}
-		if (!isValid(syncRgImg) || !isValid(syncBaImg) || !isValid(syncTimingImg)) {
+		if (
+			!isValid(syncRgImg) ||
+			!isValid(syncBaImg) ||
+			!isValid(syncTimingImg) ||
+			!isValid(syncFilterImg)
+		) {
 			return;
 		}
 		settingsHydrateInFlight = true;
@@ -512,6 +533,7 @@
 			syncRgImg.SetImage(BRIDGE_URL + "/settings/rg?t=" + hydrateSeq);
 			syncBaImg.SetImage(BRIDGE_URL + "/settings/ba?t=" + hydrateSeq);
 			syncTimingImg.SetImage(BRIDGE_URL + "/settings/timing?t=" + hydrateSeq);
+			syncFilterImg.SetImage(BRIDGE_URL + "/settings/filter?t=" + hydrateSeq);
 		} catch (e) {
 			settingsHydrateInFlight = false;
 		}
@@ -540,6 +562,9 @@
 		if (!isValid(syncTimingImg)) {
 			syncTimingImg = ensureSyncImage(ctx, "HdiSyncTimingImg");
 		}
+		if (!isValid(syncFilterImg)) {
+			syncFilterImg = ensureSyncImage(ctx, "HdiSyncFilterImg");
+		}
 
 		for (let i = 0; i < SLOT_COUNT; i += 1) {
 			if (!isValid(slotImages[i])) {
@@ -565,7 +590,12 @@
 					return;
 				}
 
-				if (pid === "HdiSyncRgImg" || pid === "HdiSyncBaImg" || pid === "HdiSyncTimingImg") {
+				if (
+					pid === "HdiSyncRgImg" ||
+					pid === "HdiSyncBaImg" ||
+					pid === "HdiSyncTimingImg" ||
+					pid === "HdiSyncFilterImg"
+				) {
 					const targetPanel = panel;
 					$.Schedule(0.05, function () {
 						if (!isValid(targetPanel) || userModifiedSettings) {
@@ -598,6 +628,8 @@
 							} else if (pid === "HdiSyncTimingImg") {
 								hydratedParts.holdMs = wVal * 10;
 								hydratedParts.fadeMs = hVal * 10;
+							} else if (pid === "HdiSyncFilterImg") {
+								hydratedParts.minDamage = wVal;
 							}
 							tryApplyHydratedSettings();
 						} catch (e) {}
@@ -647,7 +679,9 @@
 				"&fade_ms=" +
 				Math.round(settings.fadeMs) +
 				"&shape=" +
-				encodeURIComponent(settings.shape);
+				encodeURIComponent(settings.shape) +
+				"&min_damage=" +
+				Math.round(settings.minDamage);
 			if (isReset) {
 				url += "&reset=1";
 			}
@@ -799,6 +833,12 @@
 			} catch (e) {}
 		}
 
+		if (isValid(minDamageReadoutLabel)) {
+			try {
+				minDamageReadoutLabel.text = Math.round(settings.minDamage) + " HP";
+			} catch (e) {}
+		}
+
 		if (isValid(previewRingPanel)) {
 			try {
 				previewRingPanel.visible = !isWedge;
@@ -892,6 +932,17 @@
 				} catch (e) {}
 			}
 		}
+
+		// Update Minimum Hero Damage track segments.
+		for (let i = 0; i < minDamageSegments.length; i += 1) {
+			const seg = minDamageSegments[i];
+			if (isValid(seg.panel)) {
+				try {
+					seg.panel.style.backgroundColor =
+						seg.value <= settings.minDamage ? settings.color : "#222834";
+				} catch (e) {}
+			}
+		}
 	}
 
 	function commitSettings(isReset) {
@@ -944,6 +995,15 @@
 		commitSettings(false);
 	}
 
+	function setMinDamage(minDamage) {
+		settings.minDamage = clamp(
+			Math.round(minDamage),
+			MIN_DAMAGE_THRESHOLD,
+			MAX_DAMAGE_THRESHOLD
+		);
+		commitSettings(false);
+	}
+
 	function resetSettingsToDefaults() {
 		settings.hue = DEFAULT_HUE;
 		settings.sat = DEFAULT_SAT;
@@ -953,8 +1013,11 @@
 		settings.holdMs = DEFAULT_HOLD_MS;
 		settings.fadeMs = DEFAULT_FADE_MS;
 		settings.shape = DEFAULT_SHAPE;
+		settings.minDamage = DEFAULT_MIN_DAMAGE;
 		commitSettings(true);
-		log("Reset highlight settings to defaults (#FF5A00, 100%, 650ms hold, 350ms fade, wedge).");
+		log(
+			"Reset highlight settings to defaults (#FF5A00, 100%, 650ms hold, 350ms fade, wedge, 1HP min)."
+		);
 	}
 
 	function triggerPreviewCycle() {
@@ -1269,6 +1332,7 @@
 		alphaReadoutLabel = settingsModalPanel.FindChildTraverse("HdiAlphaReadout");
 		holdReadoutLabel = settingsModalPanel.FindChildTraverse("HdiHoldReadout");
 		fadeReadoutLabel = settingsModalPanel.FindChildTraverse("HdiFadeReadout");
+		minDamageReadoutLabel = settingsModalPanel.FindChildTraverse("HdiMinDamageReadout");
 
 		const wheelPanel = settingsModalPanel.FindChildTraverse("HdiColorWheel");
 		if (isValid(wheelPanel)) {
@@ -1308,6 +1372,15 @@
 			fadeSegments,
 			function (ms) {
 				setFadeMs(ms);
+			}
+		);
+
+		buildSegmentedTrack(
+			settingsModalPanel.FindChildTraverse("HdiMinDamageTrack"),
+			[1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100],
+			minDamageSegments,
+			function (dmg) {
+				setMinDamage(dmg);
 			}
 		);
 
@@ -1379,6 +1452,18 @@
 		});
 		wireBtn("HdiFadePlusBtn", function () {
 			setFadeMs(settings.fadeMs + 50);
+		});
+		wireBtn("HdiMinDamageMinusBtn", function () {
+			const prev =
+				settings.minDamage <= 5
+					? MIN_DAMAGE_THRESHOLD
+					: Math.ceil(settings.minDamage / 5) * 5 - 5;
+			setMinDamage(prev);
+		});
+		wireBtn("HdiMinDamagePlusBtn", function () {
+			const next =
+				settings.minDamage < 5 ? 5 : Math.floor(settings.minDamage / 5) * 5 + 5;
+			setMinDamage(next);
 		});
 
 		settingsUiInitialized = true;
@@ -1707,6 +1792,7 @@
 					hydratedParts.shape = null;
 					hydratedParts.holdMs = null;
 					hydratedParts.fadeMs = null;
+					hydratedParts.minDamage = null;
 					if (stagingAllowed) {
 						hydrateSettingsFromHelper();
 					}

@@ -12,8 +12,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hdi_helper::bridge::{BridgeServer, BridgeState, DEFAULT_HOLD_MS, HighlightSettings};
+use hdi_helper::bridge::{
+    BridgeServer, BridgeState, DEFAULT_HOLD_MS, HighlightSettings, MAX_DAMAGE_THRESHOLD,
+    MIN_DAMAGE_THRESHOLD,
+};
 use hdi_helper::config::{CliOutcome, Config};
+use hdi_helper::damage::DEFAULT_MIN_DAMAGE;
 use hdi_helper::heroes::HeroResolver;
 use hdi_helper::orchestrator::{
     AUTO_SCAN_RETRY_MS, LaunchMode, OrchestratorCommand, SessionOrchestrator, SourceJobResult,
@@ -303,10 +307,21 @@ fn run_helper_loop(
             } else {
                 persisted.hold_ms = config.hold_ms;
             }
+            if (config.min_damage - DEFAULT_MIN_DAMAGE).abs() < f32::EPSILON {
+                config.min_damage = persisted.min_damage as f32;
+            } else {
+                persisted.min_damage = (config.min_damage.round() as i64)
+                    .clamp(MIN_DAMAGE_THRESHOLD as i64, MAX_DAMAGE_THRESHOLD as i64)
+                    as u32;
+            }
             persisted.sanitized()
         } else {
+            let min_damage_setting = (config.min_damage.round() as i64)
+                .clamp(MIN_DAMAGE_THRESHOLD as i64, MAX_DAMAGE_THRESHOLD as i64)
+                as u32;
             HighlightSettings {
                 hold_ms: config.hold_ms,
+                min_damage: min_damage_setting,
                 ..HighlightSettings::default()
             }
             .sanitized()
@@ -387,8 +402,11 @@ fn run_helper_loop(
         live_discovery_config = live_discovery_config.with_console_log_path(console_log);
     }
 
+    // Always decode all qualifying >= 1.0 HP Hero Damage events (or lower if explicitly requested
+    // via --min-damage) so the in-game Minimum Hero Damage slider can slide both up and down live
+    // without re-indexing replays.
     let (cmd_tx, res_rx, worker_handle) = spawn_source_worker(WorkerContext {
-        min_damage: config.min_damage,
+        min_damage: DEFAULT_MIN_DAMAGE.min(config.min_damage),
         sync_offset_ms: config.sync_offset_ms,
         replays_dir,
         live_discovery_config,

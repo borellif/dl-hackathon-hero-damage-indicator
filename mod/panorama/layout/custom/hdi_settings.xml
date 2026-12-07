@@ -127,6 +127,22 @@
 				</Panel>
 			</Panel>
 
+			<Panel class="HdiControlGroup" hittest="false" hittestchildren="true">
+				<Panel class="HdiControlHeader" hittest="false">
+					<Label class="HdiControlName" text="Minimum Hero Damage" />
+					<Label id="HdiMinDamageReadout" class="HdiControlValue" text="1 HP" />
+				</Panel>
+				<Panel class="HdiBarRow" hittest="false" hittestchildren="true">
+					<Button id="HdiMinDamageMinusBtn" class="HdiStepBtn" hittest="true">
+						<Label class="HdiStepBtnLabel" text="-" hittest="false" />
+					</Button>
+					<Panel id="HdiMinDamageTrack" class="HdiTrack" hittest="true" hittestchildren="true" />
+					<Button id="HdiMinDamagePlusBtn" class="HdiStepBtn" hittest="true">
+						<Label class="HdiStepBtnLabel" text="+" hittest="false" />
+					</Button>
+				</Panel>
+			</Panel>
+
 			<Panel class="HdiFooterRow" hittest="false" hittestchildren="true">
 				<Button id="HdiResetDefaultsBtn" class="HdiResetBtn" hittest="true">
 					<Label class="HdiResetBtnLabel" text="Reset to Defaults" hittest="false" />

@@ -134,6 +134,10 @@ class PanoramaXmlAndCssSpecTests(unittest.TestCase):
             "HdiAlphaTrack",
             "HdiHoldTrack",
             "HdiFadeTrack",
+            "HdiMinDamageTrack",
+            "HdiMinDamageReadout",
+            "HdiMinDamageMinusBtn",
+            "HdiMinDamagePlusBtn",
             "HdiResetDefaultsBtn",
             "HdiSettingsCloseBtn",
             "HdiTestFadeBtn",
@@ -211,10 +215,12 @@ class PanoramaBridgeScriptTests(unittest.TestCase):
         self.assertIn('"/settings/rg?t="', self.js_text)
         self.assertIn('"/settings/ba?t="', self.js_text)
         self.assertIn('"/settings/timing?t="', self.js_text)
+        self.assertIn('"/settings/filter?t="', self.js_text)
         self.assertIn('"&alpha="', self.js_text)
         self.assertIn('"&hold_ms="', self.js_text)
         self.assertIn('"&fade_ms="', self.js_text)
         self.assertIn('"&shape="', self.js_text)
+        self.assertIn('"&min_damage="', self.js_text)
         self.assertIn('"&reset=1"', self.js_text)
         self.assertIn("file://{resources}/layout/custom/hdi_settings.xml", self.js_text)
         self.assertIn("FeedbackRow", self.js_text)
