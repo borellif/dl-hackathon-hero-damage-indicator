@@ -693,7 +693,6 @@
 			const fillCol = currentFillColor();
 			ring.SetHasClass("HdiShapeWedge", isWedge);
 			ring.style.animationDuration = currentFadeCss();
-			positionRingBehindPortrait(ring);
 			const inner = ring.FindChildTraverse("HdiPortraitRing");
 			if (isValid(inner)) {
 				inner.style.border = "3px solid " + borderCol;
@@ -1443,7 +1442,6 @@
 			return;
 		}
 		try {
-			styleRingPanel(ring);
 			if (active) {
 				ring.SetHasClass("HdiInstantClear", false);
 				ring.SetHasClass("HdiFadeOut", false);
@@ -1453,6 +1451,7 @@
 				ring.SetHasClass("HdiFadeOut", false);
 				ring.SetHasClass("HdiInstantClear", true);
 			} else {
+				ring.style.animationDuration = currentFadeCss();
 				ring.SetHasClass("HdiActive", false);
 				ring.SetHasClass("HdiInstantClear", false);
 				ring.SetHasClass("HdiFadeOut", true);
@@ -1581,6 +1580,7 @@
 					}
 				}
 				cachedRings[idx] = ring;
+				positionRingBehindPortrait(ring);
 				styleRingPanel(ring);
 			}
 		}
