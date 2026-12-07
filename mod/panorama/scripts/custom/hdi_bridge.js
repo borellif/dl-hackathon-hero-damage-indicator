@@ -656,7 +656,7 @@
 		} catch (e) {}
 	}
 
-	function positionRingForShape(ring) {
+	function positionRingBehindPortrait(ring) {
 		if (!isValid(ring)) {
 			return;
 		}
@@ -665,23 +665,21 @@
 			if (!isValid(area)) {
 				return;
 			}
-			const isWedge = settings.shape === "wedge";
-			if (isWedge) {
-				const heroImg = area.FindChildTraverse("HeroImage");
-				if (isValid(heroImg) && heroImg.GetParent() === area) {
-					area.MoveChildBefore(ring, heroImg);
-					ring.style.zIndex = "1";
-					return;
-				}
+			ring.style.zIndex = "0";
+			const coinBgs = area.FindChildrenWithClassTraverse("HeroContentsCoinBackground");
+			if (coinBgs && coinBgs.length > 0 && isValid(coinBgs[0]) && coinBgs[0].GetParent() === area) {
+				area.MoveChildAfter(ring, coinBgs[0]);
+				return;
 			}
-			const lastIdx = area.GetChildCount() - 1;
-			if (lastIdx >= 0) {
-				const lastChild = area.GetChild(lastIdx);
-				if (isValid(lastChild) && lastChild !== ring) {
-					area.MoveChildAfter(ring, lastChild);
-				}
+			const heroBadge = area.FindChildTraverse("HeroBadge");
+			if (isValid(heroBadge) && heroBadge.GetParent() === area) {
+				area.MoveChildBefore(ring, heroBadge);
+				return;
 			}
-			ring.style.zIndex = "50";
+			const firstChild = area.GetChild(0);
+			if (isValid(firstChild) && firstChild !== ring) {
+				area.MoveChildAfter(ring, firstChild);
+			}
 		} catch (e) {}
 	}
 
@@ -691,17 +689,21 @@
 		}
 		try {
 			const isWedge = settings.shape === "wedge";
+			const borderCol = currentBorderColor();
+			const fillCol = currentFillColor();
 			ring.SetHasClass("HdiShapeWedge", isWedge);
 			ring.style.animationDuration = currentFadeCss();
-			positionRingForShape(ring);
+			positionRingBehindPortrait(ring);
 			const inner = ring.FindChildTraverse("HdiPortraitRing");
 			if (isValid(inner)) {
-				inner.style.border = "3px solid " + currentBorderColor();
-				inner.style.backgroundColor = currentFillColor();
+				inner.style.border = "3px solid " + borderCol;
+				inner.style.backgroundColor = fillCol;
 			}
 			const wedge = ring.FindChildTraverse("HdiWedgeShape");
 			if (isValid(wedge)) {
-				wedge.style.washColor = currentBorderColor();
+				wedge.style.border = "3px solid " + borderCol;
+				wedge.style.borderTopWidth = "0px";
+				wedge.style.backgroundColor = fillCol;
 			}
 		} catch (e) {}
 	}
@@ -809,7 +811,9 @@
 		if (isValid(previewWedgePanel)) {
 			try {
 				previewWedgePanel.visible = isWedge;
-				previewWedgePanel.style.washColor = borderCol;
+				previewWedgePanel.style.border = "3px solid " + borderCol;
+				previewWedgePanel.style.borderTopWidth = "0px";
+				previewWedgePanel.style.backgroundColor = fillCol;
 			} catch (e) {}
 		}
 
@@ -1574,7 +1578,6 @@
 						ring.BLoadLayout(HIGHLIGHT_LAYOUT, false, false);
 						ring.style.width = "100%";
 						ring.style.height = "100%";
-						ring.style.zIndex = "50";
 					}
 				}
 				cachedRings[idx] = ring;

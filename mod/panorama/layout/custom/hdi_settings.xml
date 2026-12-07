@@ -27,11 +27,11 @@
 					<Label class="HdiSectionLabel" text="Live Preview" />
 					<Panel class="HdiPreviewBox" hittest="false" hittestchildren="true">
 						<Panel class="HdiPreviewCoinStage" hittest="false">
-							<Image id="HdiPreviewWedge" class="HdiPreviewWedge" src="s2r://panorama/images/hud/top_bar/coin_background_selected.vsvg" scaling="stretch-to-fit-preserve-aspect" hittest="false" />
+							<Panel id="HdiPreviewWedge" class="HdiPreviewWedge" hittest="false" />
+							<Panel id="HdiPreviewRing" class="HdiPreviewRing" hittest="false" />
 							<Panel class="HdiPreviewPortraitBg" hittest="false">
 								<Label class="HdiPreviewHeroGlyph" text="HERO" hittest="false" />
 							</Panel>
-							<Panel id="HdiPreviewRing" class="HdiPreviewRing" hittest="false" />
 						</Panel>
 						<Panel id="HdiPreviewSouls" class="HdiPreviewSoulsPill" hittest="false">
 							<Label id="HdiPreviewSoulsLabel" class="HdiPreviewSoulsText" text="12.4k" hittest="false" />
