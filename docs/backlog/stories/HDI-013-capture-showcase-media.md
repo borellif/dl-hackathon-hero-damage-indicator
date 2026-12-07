@@ -3,7 +3,7 @@ id: HDI-013
 title: "Capture & Optimize Hackathon Showcase Visuals (docs/screenshots/)"
 type: story
 epic: EPIC-05
-status: todo
+status: done
 verification_tier: tier-2
 branch: feat/HDI-013-capture-showcase-media
 blocked_by: [HDI-011]

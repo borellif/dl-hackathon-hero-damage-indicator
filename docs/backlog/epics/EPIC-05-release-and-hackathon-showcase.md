@@ -31,7 +31,7 @@ Every deliverable in this Epic maps directly to the locked contracts in [SHOWCAS
 
 ## Epic Exit Criteria
 
-- [ ] `.github/workflows/release.yml` passes automated schema/bundle validation and dry-run verification, producing `hdi-helper-windows-x64.exe`, `hero_damage_indicator.vpk`, and `SHA256SUMS.txt` on `v*` tags.
-- [ ] All four showcase visual assets in `docs/screenshots/` are committed, verified against real Deadlock **Spectator** output from `135966048.dem`, and pass the automated presence + GIF ≤ 10 MB size check.
+- [x] `.github/workflows/release.yml` passes automated schema/bundle validation and dry-run verification, producing `hdi-helper-windows-x64.exe`, `hero_damage_indicator.vpk`, and `SHA256SUMS.txt` on `v*` tags.
+- [x] All four showcase visual assets in `docs/screenshots/` are committed, verified against real Deadlock **Spectator** output from `135966048.dem`, and pass the automated presence + GIF ≤ 10 MB size check.
 - [ ] Root `README.md` implements all 7 sections of [SHOWCASE_PLAN.md](../../SHOWCASE_PLAN.md), uses canonical [GLOSSARY.md](../../../GLOSSARY.md) language, and passes automated relative link and image-embed verification.
 - [ ] All three Stories (`HDI-012`, `HDI-013`, `HDI-014`) have been verified via the 3-step Dual-Agent Protocol in [TEST_PLAN.md](../../TEST_PLAN.md) and merged to `main` by the user.
