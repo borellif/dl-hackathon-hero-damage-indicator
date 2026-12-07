@@ -1,0 +1,141 @@
+<root>
+	<styles>
+		<include src="s2r://panorama/styles/custom/hdi_settings.vcss_c" />
+	</styles>
+	<Panel class="HdiSettingsRoot" hittest="false" hittestchildren="true">
+		<Panel id="HdiSettingsBackdrop" class="HdiSettingsBackdrop" hittest="true" />
+		<Panel id="HdiSettingsModal" class="HdiSettingsModal" hittest="true" hittestchildren="true">
+			<Panel class="HdiSettingsHeader" hittest="false" hittestchildren="true">
+				<Panel class="HdiSettingsTitleBlock" hittest="false">
+					<Label class="HdiSettingsTitle" text="Hero Damage Indicator Settings" />
+					<Label class="HdiSettingsSubtitle" text="Spectator-only portrait highlight tuning (applies live)" />
+				</Panel>
+				<Button id="HdiSettingsCloseBtn" class="HdiCloseBtn" hittest="true">
+					<Label class="HdiCloseBtnLabel" text="X" hittest="false" />
+				</Button>
+			</Panel>
+
+			<Panel class="HdiTopRow" hittest="false" hittestchildren="true">
+				<Panel class="HdiWheelColumn" hittest="false" hittestchildren="true">
+					<Label class="HdiSectionLabel" text="Highlight Color Wheel" />
+					<Panel id="HdiColorWheel" class="HdiColorWheel" hittest="true" hittestchildren="true">
+						<Panel id="HdiWheelCursor" class="HdiWheelCursor" hittest="false" />
+					</Panel>
+				</Panel>
+
+				<Panel class="HdiPreviewColumn" hittest="false" hittestchildren="true">
+					<Label class="HdiSectionLabel" text="Live Preview" />
+					<Panel class="HdiPreviewBox" hittest="false" hittestchildren="true">
+						<Panel class="HdiPreviewCoinStage" hittest="false">
+							<Panel id="HdiPreviewWedge" class="HdiPreviewWedge" hittest="false" />
+							<Panel id="HdiPreviewRing" class="HdiPreviewRing" hittest="false" />
+							<Panel class="HdiPreviewPortraitBg" hittest="false">
+								<Label class="HdiPreviewHeroGlyph" text="HERO" hittest="false" />
+							</Panel>
+						</Panel>
+						<Panel id="HdiPreviewSouls" class="HdiPreviewSoulsPill" hittest="false">
+							<Label id="HdiPreviewSoulsLabel" class="HdiPreviewSoulsText" text="12.4k" hittest="false" />
+						</Panel>
+						<Panel class="HdiHexReadoutRow" hittest="false" hittestchildren="true">
+							<Panel id="HdiHexSwatch" class="HdiHexSwatch" hittest="false" />
+							<TextEntry id="HdiHexInput" class="HdiHexInput" maxchars="7" text="#FF5A00" />
+							<Label id="HdiHexAlphaBadge" class="HdiHexAlphaBadge" text="100%" hittest="false" />
+						</Panel>
+						<Button id="HdiTestFadeBtn" class="HdiTestFadeBtn" hittest="true">
+							<Label class="HdiTestFadeLabel" text="Test Hold &amp; Fade" hittest="false" />
+						</Button>
+					</Panel>
+				</Panel>
+			</Panel>
+
+			<Panel class="HdiControlGroup" hittest="false" hittestchildren="true">
+				<Panel class="HdiControlHeader" hittest="false">
+					<Label class="HdiControlName" text="Indicator Style" />
+					<Label id="HdiShapeReadout" class="HdiControlValue" text="Circle" />
+				</Panel>
+				<Panel class="HdiShapeRow" hittest="false" hittestchildren="true">
+					<Button id="HdiShapeCircleBtn" class="HdiShapeBtn HdiShapeSelected" hittest="true">
+						<Label class="HdiShapeBtnLabel" text="Circle Ring" hittest="false" />
+					</Button>
+					<Button id="HdiShapeWedgeBtn" class="HdiShapeBtn" hittest="true">
+						<Label class="HdiShapeBtnLabel" text="Spectate Wedge" hittest="false" />
+					</Button>
+				</Panel>
+			</Panel>
+
+			<Panel class="HdiControlGroup" hittest="false" hittestchildren="true">
+				<Panel class="HdiControlHeader" hittest="false">
+					<Label class="HdiControlName" text="Brightness" />
+					<Label id="HdiValueReadout" class="HdiControlValue" text="100%" />
+				</Panel>
+				<Panel class="HdiBarRow" hittest="false" hittestchildren="true">
+					<Button id="HdiValueMinusBtn" class="HdiStepBtn" hittest="true">
+						<Label class="HdiStepBtnLabel" text="-" hittest="false" />
+					</Button>
+					<Panel id="HdiValueTrack" class="HdiTrack" hittest="true" hittestchildren="true" />
+					<Button id="HdiValuePlusBtn" class="HdiStepBtn" hittest="true">
+						<Label class="HdiStepBtnLabel" text="+" hittest="false" />
+					</Button>
+				</Panel>
+			</Panel>
+
+			<Panel class="HdiControlGroup" hittest="false" hittestchildren="true">
+				<Panel class="HdiControlHeader" hittest="false">
+					<Label class="HdiControlName" text="Opacity / Transparency" />
+					<Label id="HdiAlphaReadout" class="HdiControlValue" text="100%" />
+				</Panel>
+				<Panel class="HdiBarRow" hittest="false" hittestchildren="true">
+					<Button id="HdiAlphaMinusBtn" class="HdiStepBtn" hittest="true">
+						<Label class="HdiStepBtnLabel" text="-" hittest="false" />
+					</Button>
+					<Panel id="HdiAlphaTrack" class="HdiTrack" hittest="true" hittestchildren="true" />
+					<Button id="HdiAlphaPlusBtn" class="HdiStepBtn" hittest="true">
+						<Label class="HdiStepBtnLabel" text="+" hittest="false" />
+					</Button>
+				</Panel>
+			</Panel>
+
+			<Panel class="HdiControlGroup" hittest="false" hittestchildren="true">
+				<Panel class="HdiControlHeader" hittest="false">
+					<Label class="HdiControlName" text="Highlight Live Hold Time" />
+					<Label id="HdiHoldReadout" class="HdiControlValue" text="650 ms" />
+				</Panel>
+				<Panel class="HdiBarRow" hittest="false" hittestchildren="true">
+					<Button id="HdiHoldMinusBtn" class="HdiStepBtn" hittest="true">
+						<Label class="HdiStepBtnLabel" text="-" hittest="false" />
+					</Button>
+					<Panel id="HdiHoldTrack" class="HdiTrack" hittest="true" hittestchildren="true" />
+					<Button id="HdiHoldPlusBtn" class="HdiStepBtn" hittest="true">
+						<Label class="HdiStepBtnLabel" text="+" hittest="false" />
+					</Button>
+				</Panel>
+			</Panel>
+
+			<Panel class="HdiControlGroup" hittest="false" hittestchildren="true">
+				<Panel class="HdiControlHeader" hittest="false">
+					<Label class="HdiControlName" text="Fade-Out Time" />
+					<Label id="HdiFadeReadout" class="HdiControlValue" text="350 ms" />
+				</Panel>
+				<Panel class="HdiBarRow" hittest="false" hittestchildren="true">
+					<Button id="HdiFadeMinusBtn" class="HdiStepBtn" hittest="true">
+						<Label class="HdiStepBtnLabel" text="-" hittest="false" />
+					</Button>
+					<Panel id="HdiFadeTrack" class="HdiTrack" hittest="true" hittestchildren="true" />
+					<Button id="HdiFadePlusBtn" class="HdiStepBtn" hittest="true">
+						<Label class="HdiStepBtnLabel" text="+" hittest="false" />
+					</Button>
+				</Panel>
+			</Panel>
+
+			<Panel class="HdiFooterRow" hittest="false" hittestchildren="true">
+				<Button id="HdiResetDefaultsBtn" class="HdiResetBtn" hittest="true">
+					<Label class="HdiResetBtnLabel" text="Reset to Defaults" hittest="false" />
+				</Button>
+				<Panel class="HdiFooterSpacer" hittest="false" />
+				<Button id="HdiDoneBtn" class="HdiDoneBtn" hittest="true">
+					<Label class="HdiDoneBtnLabel" text="Done" hittest="false" />
+				</Button>
+			</Panel>
+		</Panel>
+	</Panel>
+</root>

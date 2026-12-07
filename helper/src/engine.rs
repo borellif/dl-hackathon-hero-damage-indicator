@@ -220,6 +220,18 @@ impl HighlightEngine {
         self.pending_events.clear();
     }
 
+    /// Returns the current live highlight hold duration in milliseconds.
+    #[must_use]
+    pub const fn hold_ms(&self) -> u64 {
+        self.hold_ms
+    }
+
+    /// Updates the live highlight hold duration in milliseconds without resetting
+    /// active highlights or requiring a helper restart.
+    pub fn set_hold_ms(&mut self, hold_ms: u64) {
+        self.hold_ms = hold_ms;
+    }
+
     /// Applies a Panorama `/heartbeat` snapshot, updating roster slots, `.Dead` mask,
     /// sub-second `#GameTime` anchor, and seek/pre-game state.
     pub fn apply_heartbeat(&mut self, snapshot: HeartbeatSnapshot) -> HeartbeatOutcome {
@@ -944,5 +956,27 @@ mod tests {
         // Non-monotonic wall_time_ms < anchor_wall_ms saturates cleanly.
         assert_eq!(engine.evaluate_mask(1_500), 0);
         assert_eq!(engine.evaluate_mask(2_000), 0);
+    }
+
+    #[test]
+    fn live_hold_ms_update_changes_subsequent_expiry_immediately() {
+        let mut engine = HighlightEngine::new(&Config::default());
+        assert_eq!(engine.hold_ms(), 650);
+
+        engine.apply_heartbeat(heartbeat(Some(100.0), 1_000, 0));
+        engine.set_hold_ms(1_500);
+        assert_eq!(engine.hold_ms(), 1_500);
+
+        engine.ingest_event(damage(100.0, 1, 25.0));
+        assert_eq!(engine.evaluate_mask(1_000), 1 << 0);
+        assert_eq!(engine.evaluate_mask(2_499), 1 << 0);
+        assert_eq!(engine.evaluate_mask(2_500), 0);
+
+        // Reset back to default 650 ms live without restart.
+        engine.set_hold_ms(650);
+        engine.apply_heartbeat(heartbeat(Some(104.0), 5_000, 0));
+        engine.ingest_event(damage(104.0, 2, 25.0));
+        assert_eq!(engine.evaluate_mask(5_649), 1 << 1);
+        assert_eq!(engine.evaluate_mask(5_650), 0);
     }
 }

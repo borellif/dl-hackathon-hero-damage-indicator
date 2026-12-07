@@ -39,7 +39,9 @@ EXPECTED_VPK_ENTRIES: frozenset[str] = frozenset(
     {
         "panorama/layout/hud_spectate_bar.vxml_c",
         "panorama/layout/custom/hdi_highlight.vxml_c",
+        "panorama/layout/custom/hdi_settings.vxml_c",
         "panorama/styles/custom/hdi_highlight.vcss_c",
+        "panorama/styles/custom/hdi_settings.vcss_c",
         "panorama/scripts/custom/hdi_bridge.vjs_c",
     }
 )

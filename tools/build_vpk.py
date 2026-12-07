@@ -41,7 +41,7 @@ COMPILED_EXTENSION_MAP: dict[str, str] = {
 }
 
 _WIN_DRIVE_RE = re.compile(r"^([A-Za-z]):[\\/](.*)$")
-_WSL_MOUNT_RE = re.compile(r"^/mnt/([A-Za-z])(?:/(.*))?$")
+_WSL_MOUNT_RE = re.compile(r"^[/\\]mnt[/\\]([A-Za-z])(?:[/\\](.*))?$")
 
 
 class BuildVpkError(RuntimeError):

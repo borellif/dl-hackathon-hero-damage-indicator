@@ -11,13 +11,19 @@
 //!   Performs a lock-free atomic read of the 12-slot active bitmask and returns
 //!   `200 OK` (1×1 transparent PNG, `Cache-Control: no-store`) when active, or
 //!   `404 Not Found` (`Cache-Control: no-store`, empty body) when inactive.
+//! - **Settings (`GET /settings?color=...&alpha=...&hold_ms=...&fade_ms=...&reset=1&t=<seq>`)**:
+//!   Validates and clamps live in-game **Spectator** mod settings, updates
+//!   [`BridgeState`] (which propagates `hold_ms` live into `HighlightEngine`),
+//!   and returns `200 OK` (1×1 transparent PNG, `Cache-Control: no-store`).
 //!
 //! The server hardcodes [`Ipv4Addr::LOCALHOST`] (`127.0.0.1`) so it can never
 //! bind `0.0.0.0`, `::`, or any external network interface.
 
 use std::collections::VecDeque;
+use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
@@ -28,6 +34,30 @@ pub const SLOT_COUNT: usize = 12;
 
 /// Bitmask covering all 12 valid Hero portrait slots (`0x0FFF`).
 pub const SLOT_MASK_ALL: u16 = (1 << SLOT_COUNT) - 1;
+
+/// Default **Portrait Highlight** hex color (`#FF5A00` flame-orange).
+pub const DEFAULT_HIGHLIGHT_COLOR: &str = "#FF5A00";
+
+/// Default **Portrait Highlight** opacity percentage (`100%`).
+pub const DEFAULT_HIGHLIGHT_ALPHA: u8 = 100;
+
+/// Default **Portrait Highlight** live hold duration in milliseconds (`650 ms`).
+pub const DEFAULT_HOLD_MS: u64 = 650;
+
+/// Default **Portrait Highlight** fade-out animation duration in milliseconds (`350 ms`).
+pub const DEFAULT_FADE_MS: u64 = 350;
+
+/// Minimum allowed live hold duration from in-game settings (`100 ms`).
+pub const MIN_HOLD_MS: u64 = 100;
+
+/// Maximum allowed live hold duration from in-game settings (`3000 ms`).
+pub const MAX_HOLD_MS: u64 = 3_000;
+
+/// Minimum allowed fade-out duration from in-game settings (`0 ms`).
+pub const MIN_FADE_MS: u64 = 0;
+
+/// Maximum allowed fade-out duration from in-game settings (`1500 ms`).
+pub const MAX_FADE_MS: u64 = 1_500;
 
 /// Valid 1×1 transparent RGBA PNG payload (68 bytes, verified chunk CRC-32s).
 pub const TRANSPARENT_1X1_PNG: &[u8] = &[
@@ -148,6 +178,266 @@ pub struct Heartbeat {
     pub received_at: Instant,
 }
 
+/// Visual geometry for top-bar **Portrait Highlight** overlays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HighlightShape {
+    /// Crisp 3px circular border + subtle translucent fill around `#HeroImageArea`.
+    #[default]
+    Circle,
+    /// Native Deadlock spectate-style tapered wedge (`coin_background_selected.vsvg`) behind the Hero portrait.
+    Wedge,
+}
+
+impl HighlightShape {
+    /// Canonical lowercase identifier used in query parameters and `hdi_settings.toml`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Circle => "circle",
+            Self::Wedge => "wedge",
+        }
+    }
+
+    /// Parses `"circle"` or `"wedge"` (case-insensitive).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("circle") {
+            Some(Self::Circle)
+        } else if trimmed.eq_ignore_ascii_case("wedge") {
+            Some(Self::Wedge)
+        } else {
+            None
+        }
+    }
+}
+
+/// Validated in-game **Spectator** mod highlight settings synchronized over `GET /settings`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HighlightSettings {
+    /// Uppercase 6-digit hex color (`#RRGGBB`, default `"#FF5A00"`).
+    pub color: String,
+    /// Highlight opacity percentage (`0..=100`, default `100`).
+    pub alpha: u8,
+    /// Live highlight hold duration in milliseconds (`100..=3000`, default `650`).
+    pub hold_ms: u64,
+    /// Panorama fade-out duration in milliseconds (`0..=1500`, default `350`).
+    pub fade_ms: u64,
+    /// Visual indicator shape (`Circle` or `Wedge`, default `Circle`).
+    pub shape: HighlightShape,
+}
+
+impl Default for HighlightSettings {
+    fn default() -> Self {
+        Self {
+            color: DEFAULT_HIGHLIGHT_COLOR.to_string(),
+            alpha: DEFAULT_HIGHLIGHT_ALPHA,
+            hold_ms: DEFAULT_HOLD_MS,
+            fade_ms: DEFAULT_FADE_MS,
+            shape: HighlightShape::Circle,
+        }
+    }
+}
+
+impl HighlightSettings {
+    /// Returns a copy with all fields clamped/normalized to valid bounds.
+    #[must_use]
+    pub fn sanitized(&self) -> Self {
+        Self {
+            color: normalize_hex_color(&self.color)
+                .unwrap_or_else(|| DEFAULT_HIGHLIGHT_COLOR.to_string()),
+            alpha: self.alpha.min(100),
+            hold_ms: self.hold_ms.clamp(MIN_HOLD_MS, MAX_HOLD_MS),
+            fade_ms: self.fade_ms.clamp(MIN_FADE_MS, MAX_FADE_MS),
+            shape: self.shape,
+        }
+    }
+
+    /// Serializes settings into a flat local TOML string (`hdi_settings.toml`).
+    #[must_use]
+    pub fn to_toml_string(&self) -> String {
+        let clean = self.sanitized();
+        format!(
+            "# Auto-generated by hdi-helper in-game Spectator settings\n\
+color = \"{}\"\n\
+alpha = {}\n\
+hold_ms = {}\n\
+fade_ms = {}\n\
+shape = \"{}\"\n",
+            clean.color,
+            clean.alpha,
+            clean.hold_ms,
+            clean.fade_ms,
+            clean.shape.as_str()
+        )
+    }
+
+    /// Parses a flat local `hdi_settings.toml` string, falling back to defaults for
+    /// any missing or invalid fields.
+    #[must_use]
+    pub fn from_toml_str(raw: &str) -> Self {
+        let mut settings = Self::default();
+        let input = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+        for line in input.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let Some((raw_key, raw_val)) = trimmed.split_once('=') else {
+                continue;
+            };
+            let key = raw_key.trim();
+            let raw_val_trimmed = raw_val.trim();
+            let val = if let Some(rest) = raw_val_trimmed.strip_prefix('"') {
+                rest.split('"').next().unwrap_or("")
+            } else if let Some(rest) = raw_val_trimmed.strip_prefix('\'') {
+                rest.split('\'').next().unwrap_or("")
+            } else {
+                raw_val_trimmed.split('#').next().unwrap_or("").trim()
+            };
+            match key {
+                "color" => {
+                    if let Some(normalized) = normalize_hex_color(val) {
+                        settings.color = normalized;
+                    }
+                }
+                "alpha" => {
+                    if let Ok(parsed) = val.parse::<i64>() {
+                        settings.alpha = parsed.clamp(0, 100) as u8;
+                    }
+                }
+                "hold_ms" => {
+                    if let Ok(parsed) = val.parse::<i64>() {
+                        settings.hold_ms =
+                            parsed.clamp(MIN_HOLD_MS as i64, MAX_HOLD_MS as i64) as u64;
+                    }
+                }
+                "fade_ms" => {
+                    if let Ok(parsed) = val.parse::<i64>() {
+                        settings.fade_ms =
+                            parsed.clamp(MIN_FADE_MS as i64, MAX_FADE_MS as i64) as u64;
+                    }
+                }
+                "shape" => {
+                    if let Some(shape) = HighlightShape::parse(val) {
+                        settings.shape = shape;
+                    }
+                }
+                _ => {}
+            }
+        }
+        settings.sanitized()
+    }
+
+    /// Loads persisted settings from a local TOML file if present.
+    #[must_use]
+    pub fn load_from_path(path: &Path) -> Option<Self> {
+        let raw = fs::read_to_string(path).ok()?;
+        Some(Self::from_toml_str(&raw))
+    }
+
+    /// Parses the `#RRGGBB` color into `(r, g, b)` bytes, falling back to `#FF5A00`.
+    #[must_use]
+    pub fn rgb_bytes(&self) -> (u8, u8, u8) {
+        let normalized =
+            normalize_hex_color(&self.color).unwrap_or_else(|| DEFAULT_HIGHLIGHT_COLOR.to_string());
+        let hex = normalized.trim_start_matches('#');
+        let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0xFF);
+        let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0x5A);
+        let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0x00);
+        (r, g, b)
+    }
+
+    /// Saves settings to a local TOML file (never transmits off-host).
+    pub fn save_to_path(&self, path: &Path) -> io::Result<()> {
+        fs::write(path, self.to_toml_string())
+    }
+}
+
+/// Encodes a valid 1-bit indexed fully-transparent PNG with exact pixel dimensions
+/// `(width, height)`. Used by `/settings/{rg,ba,timing}` so Deadlock Panorama can
+/// hydrate persisted settings from `hdi-helper` over `<Image>` without `fetch()`.
+#[must_use]
+pub fn encode_transparent_1bit_png(width: u32, height: u32) -> Vec<u8> {
+    let w = width.max(1);
+    let h = height.max(1);
+
+    let row_bytes = 1usize + (w as usize).div_ceil(8);
+    let raw_len = row_bytes.saturating_mul(h as usize);
+
+    // Build zlib stream with uncompressed DEFLATE stored blocks of all-zero bytes.
+    let mut zlib = Vec::with_capacity(raw_len + 32);
+    zlib.push(0x78);
+    zlib.push(0x01);
+
+    let mut remaining = raw_len;
+    while remaining > 0 {
+        let block_len = remaining.min(65_535);
+        remaining -= block_len;
+        let bfinal = u8::from(remaining == 0);
+        zlib.push(bfinal);
+        let len_u16 = block_len as u16;
+        zlib.extend_from_slice(&len_u16.to_le_bytes());
+        zlib.extend_from_slice(&(!len_u16).to_le_bytes());
+        zlib.resize(zlib.len() + block_len, 0u8);
+    }
+
+    // Adler-32 of `raw_len` zero bytes: s1 stays 1, s2 increments by 1 per byte mod 65521.
+    let s1: u32 = 1;
+    let s2: u32 = (raw_len as u64 % 65_521) as u32;
+    let adler32 = (s2 << 16) | s1;
+    zlib.extend_from_slice(&adler32.to_be_bytes());
+
+    let mut out = Vec::with_capacity(zlib.len() + 96);
+    out.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&w.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&h.to_be_bytes());
+    ihdr[8] = 1; // bit depth = 1
+    ihdr[9] = 3; // color type = indexed palette
+    ihdr[10] = 0; // compression
+    ihdr[11] = 0; // filter
+    ihdr[12] = 0; // interlace
+    write_png_chunk(&mut out, b"IHDR", &ihdr);
+    write_png_chunk(&mut out, b"PLTE", &[0, 0, 0]);
+    write_png_chunk(&mut out, b"tRNS", &[0]);
+    write_png_chunk(&mut out, b"IDAT", &zlib);
+    write_png_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+fn write_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    let crc = crc32_two_slices(chunk_type, data);
+    out.extend_from_slice(&crc.to_be_bytes());
+}
+
+fn crc32_two_slices(a: &[u8], b: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in a.iter().chain(b.iter()) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Normalizes a 6-digit RGB hex color (`"#ff5a00"` or `"ff5a00"`) into `"#FF5A00"`.
+#[must_use]
+pub fn normalize_hex_color(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("#{}", hex.to_ascii_uppercase()))
+}
+
 /// Thread-safe shared state connecting [`BridgeServer`] to the highlight pipeline.
 ///
 /// The 12-slot active bitmask is backed by an [`AtomicU16`] so the 10 Hz × 12-slot
@@ -159,12 +449,22 @@ pub struct BridgeState {
     heartbeat_count: AtomicU64,
     slot_200_count: AtomicU64,
     slot_404_count: AtomicU64,
+    latest_settings: RwLock<HighlightSettings>,
+    settings_version: AtomicU64,
 }
 
 impl BridgeState {
     /// Creates an empty [`BridgeState`] with all 12 slots inactive and no heartbeat yet.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a [`BridgeState`] pre-populated with initial [`HighlightSettings`].
+    pub fn with_settings(settings: HighlightSettings) -> Self {
+        Self {
+            latest_settings: RwLock::new(settings.sanitized()),
+            ..Self::default()
+        }
     }
 
     /// Replaces the 12-slot active highlight bitmask (bits above slot 11 are cleared).
@@ -248,6 +548,29 @@ impl BridgeState {
     /// Returns the total number of `/slot/{0..11}` requests answered with `404 Not Found`.
     pub fn slot_404_count(&self) -> u64 {
         self.slot_404_count.load(Ordering::Acquire)
+    }
+
+    /// Replaces the stored [`HighlightSettings`] (sanitized) and increments [`Self::settings_version`].
+    pub fn update_settings(&self, settings: HighlightSettings) {
+        let mut guard = self
+            .latest_settings
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = settings.sanitized();
+        self.settings_version.fetch_add(1, Ordering::Release);
+    }
+
+    /// Returns a clone of the current [`HighlightSettings`].
+    pub fn settings(&self) -> HighlightSettings {
+        self.latest_settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Returns the monotonic update count for `/settings` requests.
+    pub fn settings_version(&self) -> u64 {
+        self.settings_version.load(Ordering::Acquire)
     }
 }
 
@@ -591,6 +914,7 @@ enum RequestRead {
 
 enum RouteOutcome {
     OkPng,
+    DynamicPng(Vec<u8>),
     NotFound,
     MethodNotAllowed,
     BadRequest,
@@ -620,26 +944,49 @@ fn handle_connection(mut stream: TcpStream, state: &BridgeState, shutdown: &Atom
                 Ok(RequestRead::TooLarge) => (RouteOutcome::BadRequest, false),
                 Ok(RequestRead::Head(head)) => {
                     let outcome = route_request(&head, state);
-                    let can_keep_alive =
-                        matches!(outcome, RouteOutcome::OkPng | RouteOutcome::NotFound)
-                            && wants_keep_alive(&head)
-                            && !shutdown.load(Ordering::Acquire)
-                            && req_idx + 1 < MAX_KEEPALIVE_REQUESTS;
+                    let can_keep_alive = matches!(
+                        outcome,
+                        RouteOutcome::OkPng | RouteOutcome::DynamicPng(_) | RouteOutcome::NotFound
+                    ) && wants_keep_alive(&head)
+                        && !shutdown.load(Ordering::Acquire)
+                        && req_idx + 1 < MAX_KEEPALIVE_REQUESTS;
                     (outcome, can_keep_alive)
                 }
                 Err(_) => return,
             };
 
-        let response: &[u8] = match (outcome, keep_alive) {
-            (RouteOutcome::OkPng, true) => &OK_PNG_KEEPALIVE_RESPONSE,
-            (RouteOutcome::OkPng, false) => &OK_PNG_RESPONSE,
-            (RouteOutcome::NotFound, true) => NOT_FOUND_KEEPALIVE_RESPONSE,
-            (RouteOutcome::NotFound, false) => NOT_FOUND_RESPONSE,
-            (RouteOutcome::MethodNotAllowed, _) => METHOD_NOT_ALLOWED_RESPONSE,
-            (RouteOutcome::BadRequest, _) => BAD_REQUEST_RESPONSE,
+        let write_ok = match (outcome, keep_alive) {
+            (RouteOutcome::OkPng, true) => {
+                stream.write_all(&OK_PNG_KEEPALIVE_RESPONSE).is_ok() && stream.flush().is_ok()
+            }
+            (RouteOutcome::OkPng, false) => {
+                stream.write_all(&OK_PNG_RESPONSE).is_ok() && stream.flush().is_ok()
+            }
+            (RouteOutcome::DynamicPng(png), ka) => {
+                let conn = if ka { "keep-alive" } else { "close" };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: {conn}\r\n\r\n",
+                    png.len()
+                );
+                stream.write_all(header.as_bytes()).is_ok()
+                    && stream.write_all(&png).is_ok()
+                    && stream.flush().is_ok()
+            }
+            (RouteOutcome::NotFound, true) => {
+                stream.write_all(NOT_FOUND_KEEPALIVE_RESPONSE).is_ok() && stream.flush().is_ok()
+            }
+            (RouteOutcome::NotFound, false) => {
+                stream.write_all(NOT_FOUND_RESPONSE).is_ok() && stream.flush().is_ok()
+            }
+            (RouteOutcome::MethodNotAllowed, _) => {
+                stream.write_all(METHOD_NOT_ALLOWED_RESPONSE).is_ok() && stream.flush().is_ok()
+            }
+            (RouteOutcome::BadRequest, _) => {
+                stream.write_all(BAD_REQUEST_RESPONSE).is_ok() && stream.flush().is_ok()
+            }
         };
 
-        if stream.write_all(response).is_err() || stream.flush().is_err() {
+        if !write_ok {
             return;
         }
 
@@ -778,6 +1125,39 @@ fn route_request(request_head: &str, state: &BridgeState) -> RouteOutcome {
         return RouteOutcome::OkPng;
     }
 
+    if path == "/settings" {
+        let updated = apply_settings_query(query, &state.settings());
+        state.update_settings(updated);
+        return RouteOutcome::OkPng;
+    }
+
+    if path == "/settings/rg" {
+        let (r, g, _) = state.settings().rgb_bytes();
+        let png = encode_transparent_1bit_png((u32::from(r) + 1) * 2, (u32::from(g) + 1) * 2);
+        return RouteOutcome::DynamicPng(png);
+    }
+
+    if path == "/settings/ba" {
+        let s = state.settings();
+        let (_, _, b) = s.rgb_bytes();
+        let alpha_and_shape = u32::from(s.alpha)
+            + if s.shape == HighlightShape::Wedge {
+                128
+            } else {
+                0
+            };
+        let png = encode_transparent_1bit_png((u32::from(b) + 1) * 2, (alpha_and_shape + 1) * 2);
+        return RouteOutcome::DynamicPng(png);
+    }
+
+    if path == "/settings/timing" {
+        let s = state.settings();
+        let hold_step = ((s.hold_ms / 10) as u32 + 1) * 2;
+        let fade_step = ((s.fade_ms / 10) as u32 + 1) * 2;
+        let png = encode_transparent_1bit_png(hold_step, fade_step);
+        return RouteOutcome::DynamicPng(png);
+    }
+
     if let Some(slot_index) = parse_slot_index(path) {
         if state.is_slot_active(slot_index) {
             state.slot_200_count.fetch_add(1, Ordering::Relaxed);
@@ -800,6 +1180,68 @@ fn parse_slot_index(path: &str) -> Option<usize> {
     }
     let slot = raw_slot.parse::<usize>().ok()?;
     (slot < SLOT_COUNT).then_some(slot)
+}
+
+fn apply_settings_query(query: &str, current: &HighlightSettings) -> HighlightSettings {
+    let mut next = current.sanitized();
+    let mut reset_requested = false;
+
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        if key == "reset" {
+            let val = percent_decode(raw_value);
+            let trimmed = val.trim();
+            if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
+                reset_requested = true;
+            }
+        }
+    }
+
+    if reset_requested {
+        return HighlightSettings::default();
+    }
+
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let decoded = percent_decode(raw_value);
+        let trimmed = decoded.trim();
+        match key {
+            "color" => {
+                if let Some(normalized) = normalize_hex_color(trimmed) {
+                    next.color = normalized;
+                }
+            }
+            "alpha" => {
+                if let Ok(parsed) = trimmed.parse::<i64>() {
+                    next.alpha = parsed.clamp(0, 100) as u8;
+                }
+            }
+            "hold_ms" => {
+                if let Ok(parsed) = trimmed.parse::<i64>() {
+                    next.hold_ms = parsed.clamp(MIN_HOLD_MS as i64, MAX_HOLD_MS as i64) as u64;
+                }
+            }
+            "fade_ms" => {
+                if let Ok(parsed) = trimmed.parse::<i64>() {
+                    next.fade_ms = parsed.clamp(MIN_FADE_MS as i64, MAX_FADE_MS as i64) as u64;
+                }
+            }
+            "shape" => {
+                if let Some(shape) = HighlightShape::parse(trimmed) {
+                    next.shape = shape;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    next.sanitized()
 }
 
 fn parse_heartbeat_query(query: &str, received_at: Instant) -> Heartbeat {
@@ -1423,6 +1865,170 @@ mod tests {
         assert_eq!(&raw[OK_PNG_KEEPALIVE_RESPONSE.len()..], NOT_FOUND_RESPONSE);
         assert_eq!(state.slot_200_count(), 1);
         assert_eq!(state.slot_404_count(), 1);
+
+        server.shutdown();
+    }
+
+    #[test]
+    fn settings_endpoint_parses_clamps_and_resets_defaults() {
+        let state = Arc::new(BridgeState::new());
+        assert_eq!(state.settings(), HighlightSettings::default());
+        assert_eq!(state.settings_version(), 0);
+
+        let server = BridgeServer::bind(0, Arc::clone(&state)).expect("bind loopback");
+        let addr = server.local_addr();
+
+        // Valid update with URL-encoded '#' color, opacity, hold_ms, fade_ms, and wedge shape.
+        let resp = send_raw_request(
+            addr,
+            b"GET /settings?color=%2300e5ff&alpha=75&hold_ms=1200&fade_ms=500&shape=wedge&t=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(resp.status_code(), 200);
+        assert_eq!(resp.body, TRANSPARENT_1X1_PNG);
+        assert_eq!(state.settings_version(), 1);
+        assert_eq!(
+            state.settings(),
+            HighlightSettings {
+                color: "#00E5FF".to_string(),
+                alpha: 75,
+                hold_ms: 1200,
+                fade_ms: 500,
+                shape: HighlightShape::Wedge,
+            }
+        );
+
+        // Out-of-range values clamp cleanly; invalid color and shape preserve previous values.
+        let resp2 = send_raw_request(
+            addr,
+            b"GET /settings?color=nothex&alpha=250&hold_ms=99999&fade_ms=-20&shape=triangle&t=2 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(resp2.status_code(), 200);
+        assert_eq!(state.settings_version(), 2);
+        assert_eq!(
+            state.settings(),
+            HighlightSettings {
+                color: "#00E5FF".to_string(),
+                alpha: 100,
+                hold_ms: MAX_HOLD_MS,
+                fade_ms: MIN_FADE_MS,
+                shape: HighlightShape::Wedge,
+            }
+        );
+
+        // Lower bound clamping on hold_ms & alpha, plus explicit circle shape.
+        let resp3 = send_raw_request(
+            addr,
+            b"GET /settings?color=22aa44&alpha=-5&hold_ms=10&fade_ms=9999&shape=circle&t=3 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(resp3.status_code(), 200);
+        assert_eq!(
+            state.settings(),
+            HighlightSettings {
+                color: "#22AA44".to_string(),
+                alpha: 0,
+                hold_ms: MIN_HOLD_MS,
+                fade_ms: MAX_FADE_MS,
+                shape: HighlightShape::Circle,
+            }
+        );
+
+        // reset=1 restores exact production defaults (#FF5A00, 100%, 650ms, 350ms, Circle).
+        let resp_reset = send_raw_request(
+            addr,
+            b"GET /settings?reset=1&t=4 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(resp_reset.status_code(), 200);
+        assert_eq!(state.settings(), HighlightSettings::default());
+        assert_eq!(state.settings().color, "#FF5A00");
+        assert_eq!(state.settings().alpha, 100);
+        assert_eq!(state.settings().hold_ms, 650);
+        assert_eq!(state.settings().fade_ms, 350);
+        assert_eq!(state.settings().shape, HighlightShape::Circle);
+
+        server.shutdown();
+    }
+
+    #[test]
+    fn highlight_settings_toml_round_trip_and_sanitization() {
+        let custom = HighlightSettings {
+            color: "#33bbff".to_string(),
+            alpha: 80,
+            hold_ms: 950,
+            fade_ms: 450,
+            shape: HighlightShape::Wedge,
+        };
+        let toml = custom.to_toml_string();
+        let parsed = HighlightSettings::from_toml_str(&toml);
+        assert_eq!(
+            parsed,
+            HighlightSettings {
+                color: "#33BBFF".to_string(),
+                alpha: 80,
+                hold_ms: 950,
+                fade_ms: 450,
+                shape: HighlightShape::Wedge,
+            }
+        );
+
+        let malformed =
+            "color = \"bad\"\nalpha = 999\nhold_ms = 5\nfade_ms = 9999\nshape = \"hexagon\"\n";
+        let sanitized = HighlightSettings::from_toml_str(malformed);
+        assert_eq!(sanitized.color, DEFAULT_HIGHLIGHT_COLOR);
+        assert_eq!(sanitized.alpha, 100);
+        assert_eq!(sanitized.hold_ms, MIN_HOLD_MS);
+        assert_eq!(sanitized.fade_ms, MAX_FADE_MS);
+        assert_eq!(sanitized.shape, HighlightShape::Circle);
+    }
+
+    #[test]
+    fn settings_sync_png_endpoints_encode_exact_persisted_dimensions() {
+        let persisted = HighlightSettings {
+            color: "#12AB34".to_string(),
+            alpha: 75,
+            hold_ms: 1_250,
+            fade_ms: 450,
+            shape: HighlightShape::Wedge,
+        };
+        let state = Arc::new(BridgeState::with_settings(persisted));
+        let server = BridgeServer::bind(0, Arc::clone(&state)).expect("bind loopback");
+        let addr = server.local_addr();
+
+        let parse_png_dims = |body: &[u8]| -> (u32, u32) {
+            assert!(body.len() > 33, "PNG too small");
+            assert_eq!(
+                &body[0..8],
+                &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+            );
+            assert_eq!(&body[12..16], b"IHDR");
+            let w = u32::from_be_bytes([body[16], body[17], body[18], body[19]]);
+            let h = u32::from_be_bytes([body[20], body[21], body[22], body[23]]);
+            assert_eq!(&body[body.len() - 8..body.len() - 4], b"IEND");
+            (w, h)
+        };
+
+        let rg = send_raw_request(
+            addr,
+            b"GET /settings/rg?t=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(rg.status_code(), 200);
+        assert_eq!(parse_png_dims(&rg.body), ((0x12 + 1) * 2, (0xAB + 1) * 2));
+
+        let ba = send_raw_request(
+            addr,
+            b"GET /settings/ba?t=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(ba.status_code(), 200);
+        assert_eq!(
+            parse_png_dims(&ba.body),
+            ((0x34 + 1) * 2, (75 + 128 + 1) * 2)
+        );
+
+        let timing = send_raw_request(
+            addr,
+            b"GET /settings/timing?t=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(timing.status_code(), 200);
+        assert_eq!(parse_png_dims(&timing.body), ((125 + 1) * 2, (45 + 1) * 2));
 
         server.shutdown();
     }

@@ -3,6 +3,7 @@
 		<include src="s2r://panorama/styles/custom/hdi_highlight.vcss_c" />
 	</styles>
 	<Panel class="HdiHighlightRoot" hittest="false" hittestchildren="false">
+		<Panel id="HdiWedgeShape" class="HdiWedgeShape" hittest="false" />
 		<Panel id="HdiPortraitRing" class="HdiPortraitRing" hittest="false" />
 	</Panel>
 </root>

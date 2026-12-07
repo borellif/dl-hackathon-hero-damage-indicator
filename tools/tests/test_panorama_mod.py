@@ -22,7 +22,9 @@ EXPECTED_SOURCE_FILES = sorted(
     [
         "layout/hud_spectate_bar.xml",
         "layout/custom/hdi_highlight.xml",
+        "layout/custom/hdi_settings.xml",
         "styles/custom/hdi_highlight.css",
+        "styles/custom/hdi_settings.css",
         "scripts/custom/hdi_bridge.js",
     ]
 )
@@ -31,7 +33,9 @@ EXPECTED_COMPILED_FILES = sorted(
     [
         "layout/hud_spectate_bar.vxml_c",
         "layout/custom/hdi_highlight.vxml_c",
+        "layout/custom/hdi_settings.vxml_c",
         "styles/custom/hdi_highlight.vcss_c",
+        "styles/custom/hdi_settings.vcss_c",
         "scripts/custom/hdi_bridge.vjs_c",
     ]
 )
@@ -107,6 +111,43 @@ class PanoramaXmlAndCssSpecTests(unittest.TestCase):
         for required_id in ("spectate_target", "camera_section", "fow_view_section"):
             self.assertIn(required_id, panel_ids)
 
+    def test_hdi_settings_xml_and_css_define_wheel_opacity_timers_and_reset(self) -> None:
+        xml_path = PANORAMA_SRC_DIR / "layout" / "custom" / "hdi_settings.xml"
+        root = ET.parse(xml_path).getroot()
+        self.assertEqual(root.tag, "root")
+
+        style_srcs = [el.attrib.get("src", "") for el in root.findall("./styles/include")]
+        self.assertEqual(style_srcs, ["s2r://panorama/styles/custom/hdi_settings.vcss_c"])
+
+        all_ids = {el.attrib.get("id") for el in root.iter() if "id" in el.attrib}
+        for required_id in (
+            "HdiSettingsModal",
+            "HdiColorWheel",
+            "HdiWheelCursor",
+            "HdiPreviewRing",
+            "HdiPreviewWedge",
+            "HdiPreviewSouls",
+            "HdiHexInput",
+            "HdiShapeCircleBtn",
+            "HdiShapeWedgeBtn",
+            "HdiValueTrack",
+            "HdiAlphaTrack",
+            "HdiHoldTrack",
+            "HdiFadeTrack",
+            "HdiResetDefaultsBtn",
+            "HdiSettingsCloseBtn",
+            "HdiTestFadeBtn",
+        ):
+            self.assertIn(required_id, all_ids)
+
+        css_text = (PANORAMA_SRC_DIR / "styles" / "custom" / "hdi_settings.css").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(".HdiColorWheel", css_text)
+        self.assertIn(".HdiSettingsModal", css_text)
+        self.assertIn("border-radius: 50%", css_text)
+        self.assertNotIn("box-shadow", css_text)
+
     def test_hdi_highlight_xml_is_valid_and_non_interactive(self) -> None:
         xml_path = PANORAMA_SRC_DIR / "layout" / "custom" / "hdi_highlight.xml"
         root = ET.parse(xml_path).getroot()
@@ -166,6 +207,21 @@ class PanoramaBridgeScriptTests(unittest.TestCase):
         self.assertIn("SLOT_COUNT = 12", self.js_text)
         self.assertIn('"/slot/"', self.js_text)
         self.assertIn('"/heartbeat?clock="', self.js_text)
+        self.assertIn('"/settings?color="', self.js_text)
+        self.assertIn('"/settings/rg?t="', self.js_text)
+        self.assertIn('"/settings/ba?t="', self.js_text)
+        self.assertIn('"/settings/timing?t="', self.js_text)
+        self.assertIn('"&alpha="', self.js_text)
+        self.assertIn('"&hold_ms="', self.js_text)
+        self.assertIn('"&fade_ms="', self.js_text)
+        self.assertIn('"&shape="', self.js_text)
+        self.assertIn('"&reset=1"', self.js_text)
+        self.assertIn("file://{resources}/layout/custom/hdi_settings.xml", self.js_text)
+        self.assertIn("FeedbackRow", self.js_text)
+        self.assertIn("HdiEscSettingsBtn", self.js_text)
+        self.assertIn("Hero Damage Indicator Settings", self.js_text)
+        self.assertIn("DEFAULT_HOLD_MS = 650", self.js_text)
+        self.assertIn("DEFAULT_FADE_MS = 350", self.js_text)
         self.assertIn('"&slots="', self.js_text)
         self.assertIn('"&heroes="', self.js_text)
         self.assertIn('"&dead="', self.js_text)

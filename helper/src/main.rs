@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hdi_helper::bridge::{BridgeServer, BridgeState};
+use hdi_helper::bridge::{BridgeServer, BridgeState, DEFAULT_HOLD_MS, HighlightSettings};
 use hdi_helper::config::{CliOutcome, Config};
 use hdi_helper::heroes::HeroResolver;
 use hdi_helper::orchestrator::{
@@ -29,6 +29,16 @@ use ui::StatusSink;
 
 /// Main pipeline tick interval (40 Hz — 4x faster than Panorama's 10 Hz `/slot` poll).
 const LOOP_TICK_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Optional local settings file stored next to `hdi-helper` (never transmitted off-host).
+const LOCAL_SETTINGS_FILENAME: &str = "hdi_settings.toml";
+
+fn resolve_local_settings_path() -> PathBuf {
+    env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(LOCAL_SETTINGS_FILENAME)))
+        .unwrap_or_else(|| PathBuf::from(LOCAL_SETTINGS_FILENAME))
+}
 
 /// Discovers a local Deadlock installation directory purely via local filesystem
 /// checks (zero network calls).
@@ -280,11 +290,28 @@ fn discover_auto(
 }
 
 fn run_helper_loop(
-    config: Config,
+    mut config: Config,
     stop_flag: Arc<AtomicBool>,
     status_sink: Arc<StatusSink>,
     gui_mode: bool,
 ) -> ExitCode {
+    let settings_path = resolve_local_settings_path();
+    let initial_settings =
+        if let Some(mut persisted) = HighlightSettings::load_from_path(&settings_path) {
+            if config.hold_ms == DEFAULT_HOLD_MS {
+                config.hold_ms = persisted.hold_ms;
+            } else {
+                persisted.hold_ms = config.hold_ms;
+            }
+            persisted.sanitized()
+        } else {
+            HighlightSettings {
+                hold_ms: config.hold_ms,
+                ..HighlightSettings::default()
+            }
+            .sanitized()
+        };
+
     let mode = LaunchMode::from_config(&config);
     log_status(config.format_summary());
 
@@ -301,7 +328,7 @@ fn run_helper_loop(
         ));
     }
 
-    let bridge_state = Arc::new(BridgeState::new());
+    let bridge_state = Arc::new(BridgeState::with_settings(initial_settings));
     let bridge = match BridgeServer::bind(config.port, Arc::clone(&bridge_state)) {
         Ok(server) => server,
         Err(err) => {
@@ -436,6 +463,14 @@ fn run_helper_loop(
         }
 
         let step = orchestrator.step(&bridge_state, wall_time_ms);
+        if let Some(ref updated) = step.step.settings_updated
+            && let Err(err) = updated.save_to_path(&settings_path)
+        {
+            eprintln!(
+                "hdi-helper: warning: could not save local settings to '{}': {err}",
+                settings_path.display()
+            );
+        }
         for line in step.log_lines {
             log_status(line);
         }
