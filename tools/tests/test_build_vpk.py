@@ -147,14 +147,14 @@ class TestBuildVpk(unittest.TestCase):
             self.assertEqual(
                 cmd,
                 [
-                    "/mnt/c/Reduced_CSDK_13/game/bin/win64/resourcecompiler.exe",
+                    str(wsl_compiler),
                     "-f",
                     "-r",
                     "-i",
                     r"C:\Reduced_CSDK_13\content\citadel\panorama\*",
                 ],
             )
-            self.assertEqual(kwargs["cwd"], "/mnt/c/Reduced_CSDK_13/game/bin/win64")
+            self.assertEqual(kwargs["cwd"], str(wsl_compiler.parent))
             self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
 
     def test_compile_validates_invokes_devnull_and_packs_vpk(self) -> None:
