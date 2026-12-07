@@ -922,6 +922,22 @@ impl LiveSourceTvAdapter {
     }
 }
 
+/// Advances a streaming match-source cursor using only drained events so
+/// 3-second CDN fragments arriving slightly behind the spectator clock are
+/// never skipped.
+#[must_use]
+pub fn advance_streaming_cursor(
+    window: (f32, f32),
+    prev_cursor: Option<f32>,
+    events: &[HeroDamageEvent],
+) -> f32 {
+    if let Some(max_event_sec) = events.iter().map(|e| e.game_time_sec).reduce(f32::max) {
+        prev_cursor.map_or(max_event_sec, |prev| prev.max(max_event_sec))
+    } else {
+        prev_cursor.unwrap_or(window.0)
+    }
+}
+
 impl MatchSource for LiveSourceTvAdapter {
     fn events_in_window(&self, start_time_sec: f32, end_time_sec: f32) -> Vec<HeroDamageEvent> {
         if self.stop_flag.load(Ordering::Acquire) {
@@ -939,13 +955,7 @@ impl MatchSource for LiveSourceTvAdapter {
         prev_cursor: Option<f32>,
         events: &[HeroDamageEvent],
     ) -> f32 {
-        // Only advance to the newest drained event so 3s CDN fragments arriving
-        // slightly behind the spectator clock are never skipped.
-        if let Some(max_event_sec) = events.iter().map(|e| e.game_time_sec).reduce(f32::max) {
-            prev_cursor.map_or(max_event_sec, |prev| prev.max(max_event_sec))
-        } else {
-            prev_cursor.unwrap_or(window.0)
-        }
+        advance_streaming_cursor(window, prev_cursor, events)
     }
 
     fn status(&self) -> SourceStatus {

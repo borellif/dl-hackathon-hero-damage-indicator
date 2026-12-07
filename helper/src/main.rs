@@ -294,6 +294,9 @@ fn discover_auto(
 }
 
 fn merge_initial_settings(config: &mut Config, settings_path: &Path) -> HighlightSettings {
+    let clamped_min_damage = (config.min_damage.round() as i64)
+        .clamp(MIN_DAMAGE_THRESHOLD as i64, MAX_DAMAGE_THRESHOLD as i64)
+        as u32;
     if let Some(mut persisted) = HighlightSettings::load_from_path(settings_path) {
         if config.hold_ms == DEFAULT_HOLD_MS {
             config.hold_ms = persisted.hold_ms;
@@ -303,18 +306,13 @@ fn merge_initial_settings(config: &mut Config, settings_path: &Path) -> Highligh
         if (config.min_damage - DEFAULT_MIN_DAMAGE).abs() < f32::EPSILON {
             config.min_damage = persisted.min_damage as f32;
         } else {
-            persisted.min_damage = (config.min_damage.round() as i64)
-                .clamp(MIN_DAMAGE_THRESHOLD as i64, MAX_DAMAGE_THRESHOLD as i64)
-                as u32;
+            persisted.min_damage = clamped_min_damage;
         }
         persisted.sanitized()
     } else {
-        let min_damage_setting = (config.min_damage.round() as i64)
-            .clamp(MIN_DAMAGE_THRESHOLD as i64, MAX_DAMAGE_THRESHOLD as i64)
-            as u32;
         HighlightSettings {
             hold_ms: config.hold_ms,
-            min_damage: min_damage_setting,
+            min_damage: clamped_min_damage,
             ..HighlightSettings::default()
         }
         .sanitized()
@@ -908,11 +906,7 @@ mod tests {
             prev_cursor: Option<f32>,
             events: &[HeroDamageEvent],
         ) -> f32 {
-            if let Some(max_event_sec) = events.iter().map(|e| e.game_time_sec).reduce(f32::max) {
-                prev_cursor.map_or(max_event_sec, |prev| prev.max(max_event_sec))
-            } else {
-                prev_cursor.unwrap_or(window.0)
-            }
+            hdi_helper::source::advance_streaming_cursor(window, prev_cursor, events)
         }
 
         fn status(&self) -> hdi_helper::source::SourceStatus {

@@ -49,17 +49,7 @@
 	];
 
 	// --- Constants & State ---
-	const settings = {
-		hue: DEFAULT_HUE,
-		sat: DEFAULT_SAT,
-		val: DEFAULT_VAL,
-		color: DEFAULT_HIGHLIGHT_COLOR,
-		alphaPct: DEFAULT_ALPHA_PCT,
-		holdMs: DEFAULT_HOLD_MS,
-		fadeMs: DEFAULT_FADE_MS,
-		shape: DEFAULT_SHAPE,
-		minDamage: DEFAULT_MIN_DAMAGE,
-	};
+	const settings = {};
 
 	function applyDefaultSettings() {
 		settings.hue = DEFAULT_HUE;
@@ -72,6 +62,7 @@
 		settings.shape = DEFAULT_SHAPE;
 		settings.minDamage = DEFAULT_MIN_DAMAGE;
 	}
+	applyDefaultSettings();
 
 	let spectatorActive = false;
 	let settingsAllowedActive = false;
@@ -91,16 +82,7 @@
 	let syncBaImg = null;
 	let syncTimingImg = null;
 	let syncFilterImg = null;
-	const hydratedParts = {
-		r: null,
-		g: null,
-		b: null,
-		alpha: null,
-		shape: null,
-		holdMs: null,
-		fadeMs: null,
-		minDamage: null,
-	};
+	const hydratedParts = {};
 
 	function resetHydratedParts() {
 		hydratedParts.r = null;
@@ -112,6 +94,7 @@
 		hydratedParts.fadeMs = null;
 		hydratedParts.minDamage = null;
 	}
+	resetHydratedParts();
 
 	let settingsUiInitialized = false;
 	let settingsModalOpen = false;
@@ -744,13 +727,17 @@
 	// --- Portrait Highlight Styling ---
 	function applyShapeVisualStyles(ringPanel, wedgePanel, borderCol, fillCol) {
 		if (isValid(ringPanel)) {
-			ringPanel.style.border = "3px solid " + borderCol;
-			ringPanel.style.backgroundColor = fillCol;
+			try {
+				ringPanel.style.border = "3px solid " + borderCol;
+				ringPanel.style.backgroundColor = fillCol;
+			} catch (e) {}
 		}
 		if (isValid(wedgePanel)) {
-			wedgePanel.style.border = "3px solid " + borderCol;
-			wedgePanel.style.borderTopWidth = "0px";
-			wedgePanel.style.backgroundColor = fillCol;
+			try {
+				wedgePanel.style.border = "3px solid " + borderCol;
+				wedgePanel.style.borderTopWidth = "0px";
+				wedgePanel.style.backgroundColor = fillCol;
+			} catch (e) {}
 		}
 	}
 
@@ -881,9 +868,7 @@
 			} catch (e) {}
 		}
 
-		try {
-			applyShapeVisualStyles(previewRingPanel, previewWedgePanel, borderCol, fillCol);
-		} catch (e) {}
+		applyShapeVisualStyles(previewRingPanel, previewWedgePanel, borderCol, fillCol);
 
 		if (isValid(previewSoulsPanel)) {
 			try {

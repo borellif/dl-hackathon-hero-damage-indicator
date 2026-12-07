@@ -104,6 +104,7 @@ Connection: keep-alive\r\n\
 const _: () = assert!(TRANSPARENT_1X1_PNG.len() == 68);
 
 const fn concat_bytes<const N: usize>(a: &[u8], b: &[u8]) -> [u8; N] {
+    assert!(a.len() + b.len() == N);
     let mut out = [0u8; N];
     let mut i = 0;
     while i < a.len() {
