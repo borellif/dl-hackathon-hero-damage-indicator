@@ -3,7 +3,7 @@ id: HDI-015
 title: "In-Game Deadlock Spectator Mod Settings Screen (Color Wheel, Opacity, Hold & Fade Timers)"
 type: story
 epic: EPIC-05
-status: todo
+status: done
 verification_tier: tier-2
 branch: feat/HDI-015-in-game-mod-settings-screen
 blocked_by: [HDI-013]
@@ -44,12 +44,12 @@ To preserve the non-negotiable VAC-safe **Spectator**-only boundary in [ADR 0001
 
 ## Acceptance Criteria
 
-- [ ] Clicking the **HDI Settings** button in Deadlock **Spectator** / replay mode opens the in-game settings modal; clicking again (or Close) dismisses it cleanly without interfering with spectator camera controls when closed.
-- [ ] The color picker provides a color wheel plus opacity/transparency controls that immediately update top-bar **Portrait Highlight** color and transparency in real time.
-- [ ] Adjusting live hold time (`hold_ms`) updates `hdi-helper`'s `HighlightEngine` live over `127.0.0.1:18791`, and adjusting fade-out time (`fade_ms`) updates Panorama's fade-out animation duration in real time.
-- [ ] Initial settings match current defaults (`#FF5A00`, default opacity, `650ms` hold, `350ms` fade), and clicking **"Reset to Defaults"** restores every control and live highlight back to those exact defaults.
-- [ ] Active gameplay remains 100% inert (zero active-play XML overrides, zero polling or UI rendered outside `spec_mode` / `TeamSpectator` / `replay_playback`).
-- [ ] All Tier 1 checks (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `python3 -m unittest discover -s tools/tests -v`) pass, and Tier 2 local Windows Deadlock verification confirms live color, opacity, hold, fade, and reset behavior.
+- [x] Clicking the **HDI Settings** button in Deadlock **Spectator** / replay mode opens the in-game settings modal; clicking again (or Close) dismisses it cleanly without interfering with spectator camera controls when closed.
+- [x] The color picker provides a color wheel plus opacity/transparency controls that immediately update top-bar **Portrait Highlight** color and transparency in real time.
+- [x] Adjusting live hold time (`hold_ms`) updates `hdi-helper`'s `HighlightEngine` live over `127.0.0.1:18791`, and adjusting fade-out time (`fade_ms`) updates Panorama's fade-out animation duration in real time.
+- [x] Initial settings match current defaults (`#FF5A00`, default opacity, `650ms` hold, `350ms` fade), and clicking **"Reset to Defaults"** restores every control and live highlight back to those exact defaults.
+- [x] Active gameplay remains 100% inert (zero active-play XML overrides, zero polling or UI rendered outside `spec_mode` / `TeamSpectator` / `replay_playback`).
+- [x] All Tier 1 checks (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `python3 -m unittest discover -s tools/tests -v`) pass, and Tier 2 local Windows Deadlock verification confirms live color, opacity, hold, fade, and reset behavior.
 
 ## Executable Test Plan
 
