@@ -313,6 +313,12 @@ impl SyncSession {
         self.engine.hold_ms()
     }
 
+    /// Returns the active minimum **Hero Damage** threshold currently configured on [`HighlightEngine`].
+    #[must_use]
+    pub const fn engine_min_damage(&self) -> f32 {
+        self.engine.min_damage()
+    }
+
     /// Replaces any active [`MatchSource`], cleanly shutting down the previous one.
     pub fn attach_source(&mut self, source: Box<dyn MatchSource>) {
         self.detach_source();
@@ -348,6 +354,7 @@ impl SyncSession {
             self.last_settings_version = settings_ver;
             let next_settings = bridge_state.settings();
             self.engine.set_hold_ms(next_settings.hold_ms);
+            self.engine.set_min_damage(next_settings.min_damage as f32);
             settings_updated = Some(next_settings);
         }
 
@@ -650,12 +657,13 @@ impl SessionOrchestrator {
 
         if let Some(ref updated) = step.settings_updated {
             log_lines.push(format!(
-                "Updated in-game Spectator settings: color={}, alpha={}%, hold_ms={}, fade_ms={}, shape={}",
+                "Updated in-game Spectator settings: color={}, alpha={}%, hold_ms={}, fade_ms={}, shape={}, min_damage={}HP",
                 updated.color,
                 updated.alpha,
                 updated.hold_ms,
                 updated.fade_ms,
-                updated.shape.as_str()
+                updated.shape.as_str(),
+                updated.min_damage
             ));
         }
 
@@ -1363,6 +1371,7 @@ mod tests {
         let mut session =
             SyncSession::new(&config, HeroResolver::with_builtin_fallback(), None, false);
         assert_eq!(session.engine_hold_ms(), 650);
+        assert_eq!(session.engine_min_damage(), 1.0);
 
         bridge_state.update_settings(HighlightSettings {
             color: "#00FFAA".to_string(),
@@ -1370,9 +1379,11 @@ mod tests {
             hold_ms: 1_400,
             fade_ms: 600,
             shape: crate::bridge::HighlightShape::Wedge,
+            min_damage: 30,
         });
         let step1 = session.step(&bridge_state, 1_000);
         assert_eq!(session.engine_hold_ms(), 1_400);
+        assert_eq!(session.engine_min_damage(), 30.0);
         assert_eq!(
             step1.settings_updated,
             Some(HighlightSettings {
@@ -1381,6 +1392,7 @@ mod tests {
                 hold_ms: 1_400,
                 fade_ms: 600,
                 shape: crate::bridge::HighlightShape::Wedge,
+                min_damage: 30,
             })
         );
 
@@ -1388,10 +1400,11 @@ mod tests {
         let step2 = session.step(&bridge_state, 1_100);
         assert_eq!(step2.settings_updated, None);
 
-        // Reset to defaults restores hold_ms = 650.
+        // Reset to defaults restores hold_ms = 650 and min_damage = 1.0.
         bridge_state.update_settings(HighlightSettings::default());
         let step3 = session.step(&bridge_state, 1_200);
         assert_eq!(session.engine_hold_ms(), 650);
+        assert_eq!(session.engine_min_damage(), 1.0);
         assert_eq!(step3.settings_updated, Some(HighlightSettings::default()));
     }
 }

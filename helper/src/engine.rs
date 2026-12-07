@@ -163,6 +163,7 @@ impl ClockAnchor {
 struct PendingEvent {
     game_time_ms: i64,
     victim_hero_id: u32,
+    damage_total: f32,
 }
 
 /// Pure, deterministic state machine computing the 12-slot **Portrait Highlight** bitmask.
@@ -232,6 +233,21 @@ impl HighlightEngine {
         self.hold_ms = hold_ms;
     }
 
+    /// Returns the current live minimum **Hero Damage** threshold in HP + shield points.
+    #[must_use]
+    pub const fn min_damage(&self) -> f32 {
+        self.min_damage
+    }
+
+    /// Updates the live minimum **Hero Damage** threshold without resetting
+    /// buffered events or requiring a helper restart. Non-finite or negative
+    /// values are ignored.
+    pub fn set_min_damage(&mut self, min_damage: f32) {
+        if min_damage.is_finite() && min_damage >= 0.0 {
+            self.min_damage = min_damage;
+        }
+    }
+
     /// Applies a Panorama `/heartbeat` snapshot, updating roster slots, `.Dead` mask,
     /// sub-second `#GameTime` anchor, and seek/pre-game state.
     pub fn apply_heartbeat(&mut self, snapshot: HeartbeatSnapshot) -> HeartbeatOutcome {
@@ -276,16 +292,13 @@ impl HighlightEngine {
 
     /// Ingests a single [`HeroDamageEvent`].
     ///
-    /// Events below `config.min_damage`, with non-finite fields, with negative
-    /// pre-game timestamps, or earlier than the active post-seek floor are ignored.
-    /// Valid `game_time_sec >= 0.0` events ingested before or during pre-game stay
-    /// buffered until the match clock reaches them.
+    /// Events with non-finite fields, negative damage, negative pre-game timestamps,
+    /// or timestamps earlier than the active post-seek floor are ignored.
+    /// Filtering against `min_damage` happens at evaluation time so live threshold
+    /// changes (raising or lowering the slider mid-replay) apply immediately without
+    /// re-indexing buffered events.
     pub fn ingest_event(&mut self, event: HeroDamageEvent) {
-        if !self.min_damage.is_finite()
-            || !event.damage_total.is_finite()
-            || event.damage_total < 0.0
-            || event.damage_total < self.min_damage
-        {
+        if !event.damage_total.is_finite() || event.damage_total < 0.0 {
             return;
         }
         if !event.game_time_sec.is_finite() || event.game_time_sec < 0.0 {
@@ -301,6 +314,7 @@ impl HighlightEngine {
         self.pending_events.push(PendingEvent {
             game_time_ms,
             victim_hero_id: event.victim_hero_id,
+            damage_total: event.damage_total,
         });
     }
 
@@ -336,6 +350,10 @@ impl HighlightEngine {
         for ev in pending {
             if ev.game_time_ms > effective_ms {
                 remaining.push(ev);
+                continue;
+            }
+
+            if !self.min_damage.is_finite() || ev.damage_total < self.min_damage {
                 continue;
             }
 
@@ -978,5 +996,44 @@ mod tests {
         engine.ingest_event(damage(104.0, 2, 25.0));
         assert_eq!(engine.evaluate_mask(5_649), 1 << 1);
         assert_eq!(engine.evaluate_mask(5_650), 0);
+    }
+
+    #[test]
+    fn live_min_damage_update_filters_buffered_events_both_up_and_down() {
+        let mut engine = HighlightEngine::new(&Config::default());
+        assert_eq!(engine.min_damage(), 1.0);
+
+        // Pre-buffer future replay events while clock is at 10s.
+        engine.apply_heartbeat(heartbeat(Some(10.0), 1_000, 0));
+        engine.ingest_events(&[
+            damage(12.0, 1, 15.0), // below raised threshold (25)
+            damage(12.0, 2, 30.0), // above raised threshold (25)
+            damage(15.0, 3, 10.0), // should trigger once threshold is lowered back to 5
+        ]);
+
+        // Raise threshold to 25 HP before 12s arrives.
+        engine.set_min_damage(25.0);
+        assert_eq!(engine.min_damage(), 25.0);
+        let outcome_12 = engine.apply_heartbeat(heartbeat(Some(12.0), 3_000, 0));
+        assert_eq!(
+            outcome_12.active_mask,
+            1 << 1,
+            "15 HP hit filtered, 30 HP hit triggers"
+        );
+
+        // Lower threshold to 5 HP before 15s arrives — buffered 10 HP event must still trigger.
+        engine.set_min_damage(5.0);
+        assert_eq!(engine.min_damage(), 5.0);
+        let outcome_15 = engine.apply_heartbeat(heartbeat(Some(15.0), 6_000, 0));
+        assert_eq!(
+            outcome_15.active_mask,
+            1 << 2,
+            "lowering min_damage live preserves buffered replay events"
+        );
+
+        // Non-finite or negative updates are ignored.
+        engine.set_min_damage(f32::NAN);
+        engine.set_min_damage(-10.0);
+        assert_eq!(engine.min_damage(), 5.0);
     }
 }
